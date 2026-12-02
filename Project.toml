@@ -1,7 +1,7 @@
 name = "TreeArrays"
 uuid = "5daaa025-ac78-4e9a-8805-78946e672e43"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.2.3"
+version = "0.2.4"
 
 [deps]
 Serialization = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
@@ -24,7 +24,7 @@ TreeArraysNaNStatisticsExt = "NaNStatistics"
 DimensionalData = "0.29, 0.30"
 DynamicObjects = "0.5"
 FlexiChains = "0.6"
-NaNStatistics = "0.6"
+NaNStatistics = "0.6, 1"
 Serialization = "1"
 Statistics = "1"
 Tables = "1"

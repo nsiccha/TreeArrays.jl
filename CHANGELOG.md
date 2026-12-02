@@ -13,6 +13,12 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.4
+
+- Compatibility: support NaNStatistics 1 alongside 0.6, retaining Julia 1.10
+  support and the existing labelled, NaN-aware quantile reduction behavior.
+  The test environment now exercises NaNStatistics 1.
+
 ## 0.2.3
 
 - New: `TreeData(A::AbstractDimArray; axes = nothing, fixed_dims...)` through a
