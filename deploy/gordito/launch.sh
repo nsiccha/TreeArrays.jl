@@ -11,9 +11,9 @@ export PATH="$HOME/.local/bin:$HOME/.julia/juliaup/bin:/usr/local/bin:/usr/bin:/
 port=${1:-8122}
 [[ "$port" =~ ^[0-9]+$ ]] || { echo "Error: port must be a number, got '$port'." >&2; exit 64; }
 cd "$(dirname "$0")/../.."
-# The KB resolves this environment on every start, restart and switch. Its
-# Manifest is gitignored, so each start re-resolves it against the host's
-# checkouts.
+# The KB instantiates the committed dependency pins on start, restart and switch.
+# Refresh them with pin-deps.sh --app TreeArrays --bump all web/app, then review
+# and land the resulting Manifest with the app change.
 # kb-resolve: web/app
 # web/app/main.jl binds 0.0.0.0 for the desktop's LAN access; this calls the
 # serve function with the loopback host itself, and loads no Revise.
