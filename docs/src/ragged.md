@@ -42,6 +42,8 @@ Tables.rowtable(contributors)
 
 Without `align`, a kept axis must agree across leaves in both length and labels. Explicit alignment is required even when a positional pairing would happen to fit the shapes.
 
+The same rule applies to tuple-backed axes, including tuple-valued quantile levels. Matching axes retain tuple backing; an aligned result uses an array over the resulting labels.
+
 ## Pooled samples
 
 Samples can be stored in separate chain matrices. Reduce both `:draw` and the outer `:chain` to pool all samples per parameter.

@@ -26,10 +26,10 @@ struct _ScratchKernel{F,T}
 end
 _ScratchKernel(f, ::Type{T}) where T = _ScratchKernel(f, T[])
 function (k::_ScratchKernel)(slice)
-    # A record or ragged tree may contain a wider numeric type than its first
-    # leaf. Keep the reused buffer on the homogeneous path, without narrowing
-    # later slices to that first leaf's type.
-    T = promote_type(eltype(k.scratch), eltype(slice))
+    # Independent fields need their own element type: numeric promotion with
+    # an unrelated first field can round integers (Float32 + Int64 -> Float32).
+    # Keep the reused buffer whenever the actual slice has its element type.
+    T = eltype(slice)
     s = T === eltype(k.scratch) ? k.scratch : Vector{T}(undef, length(slice))
     length(s) == length(slice) || resize!(s, length(slice))
     copyto!(s, slice)

@@ -13,6 +13,11 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.6
+
+- Match labels when gathering tuple-backed axes, including union/intersection alignment and unequal axis lengths. Conformable tuple results retain their tuple backing.
+- Choose sorting scratch from each independent slice's element type, so unrelated floating-point fields cannot round integer quantiles or HDI endpoints.
+
 ## 0.2.5
 
 - Reject mismatched sibling dimensions or record fields before outer pooling.

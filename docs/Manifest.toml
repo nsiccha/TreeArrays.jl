@@ -1141,7 +1141,7 @@ version = "0.11.3"
 deps = ["Serialization", "Statistics", "Tables"]
 path = ".."
 uuid = "5daaa025-ac78-4e9a-8805-78946e672e43"
-version = "0.2.5"
+version = "0.2.6"
 weakdeps = ["DimensionalData", "DynamicObjects", "FlexiChains", "NaNStatistics"]
 
     [deps.TreeArrays.extensions]

@@ -193,6 +193,15 @@ _leafreduce(f, sl::AbstractArray{<:Union{TreeNamedTuple,TreeTuple}}, threads::Bo
     els = collect(sl)
     proto = first(els)
     _assertgatherlayout(els, proto)
+    _gatherfields(f, els, proto, threads, align)
+end
+function _gatherfields(f, els, proto, threads::Bool, align)
+    # A tuple with an axis is also a labelled sequence (e.g. quantile levels),
+    # not just positional fields. Keep the tuple fast path when labels agree;
+    # otherwise use the same label alignment as array-backed leaves.
+    if proto isa TreeTuple && any(_isaxis, TreeArrays.dims(proto))
+        _conformable(els, proto) || return _alignedgather(f, els, proto, threads, align)
+    end
     ks = keys(parent(proto))
     fields = map(k -> _leafreduce(f, map(el -> _fieldleaf(el, k), els), threads, align), ks)
     TreeData(_reassemble(parent(proto), fields), _recordmeta(proto, fields, align))
@@ -239,6 +248,7 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
     els = collect(sl)   # the one and only pass over `sl`
     proto = first(els)
     _assertgatherlayout(els, proto)
+    proto isa Union{TreeNamedTuple,TreeTuple} && return _gatherfields(f, els, proto, threads, align)
     p = parent(proto)
     p isa AbstractArray || return _leafreduce(f, map(parent, els), threads, align)  # scalar leaf: reduce directly, no positions
     # `els`, never `sl`: re-walking a lazy outer axis is exactly the cost `fcb3f9a` removed.
@@ -259,7 +269,8 @@ _gatherlayout(x::TreeData) = (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x
 _gatherlayout(x::TreeNamedTuple) =
     (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)), (_recname(x), keys(parent(x))))
 _gatherlayout(x::TreeTuple) =
-    (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)), length(parent(x)))
+    (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)),
+     any(_isaxis, TreeArrays.dims(x)) ? :tuple_axis : length(parent(x)))
 function _assertgatherlayout(els, proto)
     ref = _gatherlayout(proto)
     for (j, el) in enumerate(els)
@@ -277,14 +288,18 @@ end
 # subject 2's t = 1.5 -- under leaf 1's label: a plausible-looking wrong answer with no error).
 # The size check is the original `_assertconformable`; the label check closes the second hole,
 # with the same agreement rule the pooled straddle already uses (`_poolcoordsagree`).
+_gathersize(p::AbstractArray) = size(p)
+_gathersize(p::Tuple) = (length(p),)
+_gatherat(p, i) = p[i]
+_gatherat(p::Tuple, i::CartesianIndex{1}) = p[i[1]]
 function _conformable(els, proto)
     p1 = parent(proto)
     d1 = TreeArrays.dims(proto)
     for el in els
         q = parent(el)
-        q isa AbstractArray && size(q) == size(p1) || return false
+        q isa Union{AbstractArray,Tuple} && _gathersize(q) == _gathersize(p1) || return false
         dq = TreeArrays.dims(el)
-        for a in 1:ndims(p1)
+        for a in 1:length(_gathersize(p1))
             _poolcoordsagree(meta(dq[a]).values, meta(d1[a]).values) || return false
         end
     end
@@ -300,16 +315,16 @@ function _alignedgather(f, els, proto, threads::Bool, ::Nothing)
     d1 = TreeArrays.dims(proto)
     for (j, el) in enumerate(els)
         q = parent(el)
-        if !(q isa AbstractArray && size(q) == size(p1))
-            got = q isa AbstractArray ? string(size(q)) : "a scalar leaf"
+        if !(q isa Union{AbstractArray,Tuple} && _gathersize(q) == _gathersize(p1))
+            got = q isa Union{AbstractArray,Tuple} ? string(_gathersize(q)) : "a scalar leaf"
             throw(DimensionMismatch(
                 "cannot reduce the outer axis of a ragged tree whose leaves are not conformable: " *
-                "leaf 1 has size " * string(size(p1)) * " but leaf " * string(j) * " has " * got * ". " *
+                "leaf 1 has size " * string(_gathersize(p1)) * " but leaf " * string(j) * " has " * got * ". " *
                 "Collapse the ragged inner axis first (e.g. `mapslices(f, X; dims=:time)`), then " *
                 "reduce the outer axis. " * _ALIGNHINT * "."))
         end
         dq = TreeArrays.dims(el)
-        for a in 1:ndims(p1)
+        for a in 1:length(_gathersize(p1))
             _poolcoordsagree(meta(dq[a]).values, meta(d1[a]).values) && continue
             throw(DimensionMismatch(
                 "cannot reduce the outer axis of a ragged tree whose leaves are not conformable: " *
@@ -325,14 +340,14 @@ end
 # align=:union / :intersect: pool, per output label (combination), the leaves that carry it.
 function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
     p1  = parent(proto)
-    nd  = ndims(p1)
+    nd  = length(_gathersize(p1))
     ref = map(d -> name(d) => _dimkind(d), TreeArrays.dims(proto))
     for (j, el) in enumerate(els)
         q = parent(el)
-        q isa AbstractArray && ndims(q) == nd || throw(ArgumentError(
+        q isa Union{AbstractArray,Tuple} && length(_gathersize(q)) == nd || throw(ArgumentError(
             "cannot align the leaves of a ragged tree (align=:" * string(align) * "): leaf " * string(j) *
-            " is " * (q isa AbstractArray ? "rank-" * string(ndims(q)) : "not array-backed") *
-            " where leaf 1 is a rank-" * string(nd) * " array. Aligning needs every leaf at the same rank."))
+            " is " * (q isa Union{AbstractArray,Tuple} ? "rank-" * string(length(_gathersize(q))) : "not axis-backed") *
+            " where leaf 1 is rank-" * string(nd) * ". Aligning needs every leaf at the same rank."))
         sig = map(d -> name(d) => _dimkind(d), TreeArrays.dims(el))
         sig == ref || throw(ArgumentError(
             "cannot align the leaves of a ragged tree (align=:" * string(align) * "): leaf " * string(j) *
@@ -340,7 +355,7 @@ function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
             ". Aligning needs every leaf to carry the same dim structure."))
     end
     plan = ntuple(a -> _alignaxis(map(el -> TreeArrays.dims(el)[a], els),
-                                  map(el -> size(parent(el), a), els), align), nd)
+                                  map(el -> _gathersize(parent(el))[a], els), align), nd)
     maps = map(x -> x[2], plan)
     ps   = map(parent, els)
     T    = mapreduce(eltype, promote_type, ps)
@@ -353,7 +368,7 @@ function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
             loc = _localidx(maps, j, I)
             loc === nothing && continue
             push!(js, j)
-            push!(vs, ps[j][loc])
+            push!(vs, _gatherat(ps[j], loc))
         end
         isempty(js) && _noleafat(map(first, plan), I, align)
         _leafreduce(_coordsubset(fk, js, multi), vs, threads, align)
