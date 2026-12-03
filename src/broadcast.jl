@@ -104,6 +104,8 @@ _liveaxes(a::TreeData) = parent(a) isa AbstractArray ? TreeArrays.dims(a)[1:ndim
 
 function _tbcleaf(f, args)
     trees = filter(a -> a isa TreeData, args)
+    # Positional containers can end in raw values; their parent keeps the dims.
+    isempty(trees) && return broadcast(f, args...)
     ref = trees[argmax(map(a -> length(_liveaxes(a)), collect(trees)))]
     refax = _liveaxes(ref)
     out = broadcast(f, map(a -> a isa TreeData ? _bcprep(a, ref, refax) : a, args)...)
