@@ -34,10 +34,12 @@ coordinate collections, rather than unlabelled, fixed, or reduced metadata.
 Base.map(f, iter::TreeDim) = TreeData(map(f, _sweepvalues(iter)), iter)
 Base.stack(f, iter::TreeDim) = map(f, iter)#
 Base.stack(f, iter::Base.Iterators.ProductIterator{<:Tuple{<:TreeDim, Vararg{TreeDim}}}) = map(f, iter)
-# N-generic: `Iterators.product` is arity-generic and the dims are forwarded to
-# `TreeData` positionally, so the result's dims line up with the parent array's
-# axes in order. Verified at arities 1/3/6/8/10; large
+# Product iteration omits fixed dimensions from its physical array axes, even
+# when they occur before or between swept dimensions. Keep metadata in that order.
+_sweepdims(ds::Tuple) = (filter(_isaxis, ds)..., filter(d -> !_isaxis(d), ds)...)
+# N-generic: `Iterators.product` is arity-generic. Swept dims line up with the
+# parent array's axes in order, followed by fixed metadata. Verified at arities 1/3/6/8/10; large
 # `db_profile_plot` sweeps 10.
 Base.map(f, iter::Base.Iterators.ProductIterator{<:Tuple{<:TreeDim, Vararg{TreeDim}}}) = TreeData(
-    map(f, Iterators.product(map(_sweepvalues, iter.iterators)...)), iter.iterators...
+    map(f, Iterators.product(map(_sweepvalues, iter.iterators)...)), _sweepdims(iter.iterators)...
 )
