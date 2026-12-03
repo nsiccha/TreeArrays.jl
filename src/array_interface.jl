@@ -36,13 +36,19 @@ Base.axes(X::TreeData, nm::Symbol)  = Base.OneTo(_axislength(X, nm))
 Base.axes(X::TreeArray, nm::Symbol) = Base.OneTo(_axislength(X, nm))
 
 function _axislength(X::TreeData, nm::Symbol)
-    ds = TreeArrays.dims(X)
-    i = findfirst(d -> name(d) === nm, ds)
-    i === nothing || return _ownaxislength(X, ds[i], i, nm)
-    n = _childaxislength(X, nm)
+    n = _findaxislength(X, nm)
     n === nothing && throw(ArgumentError(
         "TreeArrays: no dim `:$nm` in this tree. Available dims: " * string(Tuple(_instancedimnames(X))) * "."))
     n
+end
+
+# Absence is an internal result, so descendants need only one traversal. The
+# public boundary reports an unknown name; a parent checks agreement among its
+# children. Fixed/reduced dimensions still fail at the node that declares them.
+function _findaxislength(X::TreeData, nm::Symbol)
+    ds = TreeArrays.dims(X)
+    i = findfirst(d -> name(d) === nm, ds)
+    i === nothing ? _childaxislength(X, nm) : _ownaxislength(X, ds[i], i, nm)
 end
 
 function _ownaxislength(X::TreeData, d, i, nm)
@@ -56,7 +62,10 @@ _ownaxislength(X::TreeTuple, i, nm) = length(parent(X))
 function _ownaxislength(X::TreeNamedTuple, i, nm)
     nm === name(outerdim(X)) && return length(parent(X))
     inner, _ = _splitrecord(TreeArrays.dims(X), Val(name(outerdim(X))))
-    _agreed(map(v -> _axislength(_aschild(v, inner), nm), values(parent(X))), nm, "field")
+    # Tuple mapping specializes each heterogeneous field before the agreement
+    # walk; iterating the fields directly would box their length computations.
+    ns = map(v -> _axislength(_aschild(v, inner), nm), values(parent(X)))
+    _agreed(identity, ns, nm, "field")
 end
 _ownaxislength(X::TreeData, i, nm) = throw(ArgumentError(
     "TreeArrays: `:$nm` is an axis of a scalar-backed tree, which has no length to report."))
@@ -64,23 +73,33 @@ _ownaxislength(X::TreeData, i, nm) = throw(ArgumentError(
 # Below this node: ask every child; they must agree.
 _childaxislength(X::TreeData, nm) = nothing
 _childaxislength(X::TreeRaggedArray, nm) = _childrenlength(parent(X), nm)
-_childaxislength(X::TreeTuple, nm) = _childrenlength(collect(parent(X)), nm)
+_childaxislength(X::TreeTuple, nm) = _childrenlength(parent(X), nm)
 function _childaxislength(X::TreeNamedTuple, nm)
     inner, _ = _splitrecord(TreeArrays.dims(X), Val(name(outerdim(X))))
-    _childrenlength([_aschild(v, inner) for v in values(parent(X))], nm)
+    _agreed(v -> _findaxislength(_aschild(v, inner), nm), values(parent(X)), nm, "child")
 end
-function _childrenlength(children, nm)
-    isempty(children) && return nothing
-    ns = [nm in _instancedimnames(c) ? _axislength(c, nm) : nothing for c in children]
-    all(isnothing, ns) && return nothing
-    any(isnothing, ns) && throw(ArgumentError(
-        "TreeArrays: `:$nm` is a dim of some children of this node but not of others, so it has no one length."))
-    _agreed(ns, nm, "child")
-end
-function _agreed(ns, nm, what)
-    n1 = first(ns)
-    j = findfirst(!=(n1), ns)
-    j === nothing && return n1
+_childrenlength(children, nm) = _agreed(c -> _findaxislength(c, nm), children, nm, "child")
+
+function _agreed(f::F, children, nm, what) where F
+    n1 = nothing
+    firstchild = true
+    mismatch = nothing
+    absent = false
+    # Finish the walk before reporting disagreement: a deeper invalid axis must
+    # still throw, and a missing child takes precedence over differing lengths.
+    for (j, child) in pairs(children)
+        n = f(child)
+        firstchild && (n1 = n; firstchild = false)
+        absent |= isnothing(n)
+        n != n1 && mismatch === nothing && (mismatch = (j, n))
+    end
+    if absent
+        mismatch === nothing && return nothing
+        throw(ArgumentError(
+            "TreeArrays: `:$nm` is a dim of some children of this node but not of others, so it has no one length."))
+    end
+    mismatch === nothing && return n1
+    j, n = mismatch
     throw(ArgumentError("TreeArrays: `:$nm` differs in length across this node's children ($(what) 1: $n1, " *
-        "$(what) $j: $(ns[j])), so it has no one length. Read it per child (`size(parent(X)[j], :$nm)`)."))
+        "$(what) $j: $n), so it has no one length. Read it per child (`size(parent(X)[j], :$nm)`)."))
 end
