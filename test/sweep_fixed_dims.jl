@@ -26,7 +26,7 @@
     end
 
     # More than one fixed dimension retains its relative order; empty axes remain axes.
-    ds = (TreeDim(:offset, 10), xdim, TreeDim(:scale, 2), TreeDim(:empty, ()))
+    ds = (TreeDim(:offset, 10), xdim, TreeDim(:scale, 2), TreeDim(:empty, Int[]))
     emptygrid = map(sum, Iterators.product(ds...))
     @test size(parent(emptygrid)) == (2, 0)
     @test dimnames(emptygrid) == (:x, :empty, :offset, :scale)
