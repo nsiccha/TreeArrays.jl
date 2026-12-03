@@ -188,9 +188,13 @@ _emptyreduce(sl) = error("TreeArrays: cannot reduce a length-0 axis whose elemen
 
 _leafreduce(f, sl::AbstractArray{<:Union{TreeNamedTuple,TreeTuple}}, threads::Bool, align) = begin
     isempty(sl) && _emptyreduce(sl)
-    proto = first(sl)
+    # A lazy parent may construct the entire record at each read. Retain the
+    # leaves once, just as the array-backed gather below does.
+    els = collect(sl)
+    proto = first(els)
+    _assertgatherlayout(els, proto)
     ks = keys(parent(proto))
-    fields = map(k -> _leafreduce(f, map(el -> _fieldleaf(el, k), sl), threads, align), ks)
+    fields = map(k -> _leafreduce(f, map(el -> _fieldleaf(el, k), els), threads, align), ks)
     TreeData(_reassemble(parent(proto), fields), _recordmeta(proto, fields, align))
 end
 # A record leaf's field is either a TreeData (it knows its own dims) or a RAW backing value. A raw
@@ -234,6 +238,7 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
     isempty(sl) && _emptyreduce(sl)   # BEFORE `collect`: there is no `proto` to read
     els = collect(sl)   # the one and only pass over `sl`
     proto = first(els)
+    _assertgatherlayout(els, proto)
     p = parent(proto)
     p isa AbstractArray || return _leafreduce(f, map(parent, els), threads, align)  # scalar leaf: reduce directly, no positions
     # `els`, never `sl`: re-walking a lazy outer axis is exactly the cost `fcb3f9a` removed.
@@ -246,6 +251,24 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
     TreeData(_refuserecords(vals), meta(proto))
 end
 _leafreduce(f, sl::AbstractArray, threads::Bool, align) = f(sl)
+
+# Equal lengths and labels do not imply equal axes: a :time leaf must never
+# pool positionally with a :dose leaf. Check layout before label alignment too;
+# align= changes coordinates, not dimension names or record fields.
+_gatherlayout(x::TreeData) = (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)), nothing)
+_gatherlayout(x::TreeNamedTuple) =
+    (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)), (_recname(x), keys(parent(x))))
+_gatherlayout(x::TreeTuple) =
+    (map(d -> name(d) => _dimkind(d), TreeArrays.dims(x)), length(parent(x)))
+function _assertgatherlayout(els, proto)
+    ref = _gatherlayout(proto)
+    for (j, el) in enumerate(els)
+        _gatherlayout(el) == ref || throw(ArgumentError(
+            "TreeArrays: cannot gather leaf $j with a different dim structure or record fields " *
+            "than leaf 1. Outer reductions require one shared layout, including with align=."))
+    end
+    nothing
+end
 
 # The gather above indexes EVERY leaf with `CartesianIndices` of the FIRST leaf's parent and
 # labels the result with the FIRST leaf's axes. So it is only meaningful when every leaf has the
@@ -620,10 +643,10 @@ function _pooledstraddle(f, X::TreeRaggedArray, ::Val{want}, threads::Bool, alig
     if isempty(keepaxes)                                  # every inner axis reduced too: one fully-pooled leaf
         _assemble(_leafreduce(f, _fillbag!(bag, map(vec, ps)), threads, align), keptdims, ghosts)
     else                                                  # keep the un-named inner axes; pool per kept index
-        sls  = map(P -> _eachslice(P, Val(keepaxes)), ps)
+        sls  = map(Base.Fix2(_eachslice, Val(keepaxes)), ps)
         inds = CartesianIndices(first(sls))
         outs = _tmap(_PoolKernel(f, bag), inds, baglen * length(inds), threads) do pk, i
-            _leafreduce(pk.f, _fillbag!(pk.bag, (vec(sl[i]) for sl in sls)), threads, align)
+            _leafreduce(pk.f, _poolinput(pk.f, _fillbag!(pk.bag, (vec(sl[i]) for sl in sls))), threads, align)
         end
         _assemble(outs, keptdims, ghosts)
     end
@@ -638,12 +661,16 @@ end
 _taskcopy(k::_PoolKernel) = _PoolKernel(_taskcopy(k.f), similar(k.bag))
 _redlen(P::AbstractArray, redaxes) = prod(ax -> size(P, ax), redaxes; init=1)
 
+# A user kernel may retain its slice in a returned TreeData (or a view of it).
+# Only our known scalar/copying reducers can safely see a reusable pooled bag.
+_poolinput(f, bag) = copy(bag)
+_poolinput(::Union{typeof(mean),typeof(sum),typeof(var),typeof(std),_ScalarKernel,_ScratchKernel}, bag) = bag
+
 # Fill the shared pooled bag from one contribution per leaf -- no per-leaf allocation, one copy per
 # element (the old `reduce(vcat, ...)` reallocated per kept index AND copied quadratically across
 # leaves). The bag is refilled IN FULL on every call, so a kernel that mutates its slice
 # (`quantile!` sorts in place) can never see a previous kept index's tail; a kernel that RETAINS
-# its slice without copying would alias the refill -- but the `mapslices` contract already
-# requires scalar-or-TreeData returns, and every in-repo kernel copies into its own scratch.
+# its slice receives owned storage through `_poolinput` before the next refill.
 function _fillbag!(bag::AbstractVector, contribs)
     off = 1
     for v in contribs
@@ -785,7 +812,7 @@ function _alignedstraddle(f, els, ps, keepaxes, keptdims, ghosts, bag, threads::
         _alignaxis(map(el -> TreeArrays.dims(el)[ax], els), map(P -> size(P, ax), ps), align)
     end
     maps = map(x -> x[2], plan)
-    sls  = map(P -> _eachslice(P, Val(keepaxes)), ps)
+    sls  = map(Base.Fix2(_eachslice, Val(keepaxes)), ps)
     inds = CartesianIndices(map(x -> x[3], plan))
     outs = _tmap(_PoolKernel(f, bag), inds, length(bag) * length(inds), threads) do pk, I
         n = 0
@@ -799,7 +826,7 @@ function _alignedstraddle(f, els, ps, keepaxes, keptdims, ghosts, bag, threads::
             n += length(v)
         end
         any_ || _noleafat(map(first, plan), I, align)
-        _leafreduce(pk.f, view(pk.bag, 1:n), threads, align)
+        _leafreduce(pk.f, _poolinput(pk.f, view(pk.bag, 1:n)), threads, align)
     end
     _assemble(outs, map(first, plan), ghosts)
 end

@@ -26,11 +26,21 @@ struct _ScratchKernel{F,T}
 end
 _ScratchKernel(f, ::Type{T}) where T = _ScratchKernel(f, T[])
 function (k::_ScratchKernel)(slice)
-    s = k.scratch
+    # A record or ragged tree may contain a wider numeric type than its first
+    # leaf. Keep the reused buffer on the homogeneous path, without narrowing
+    # later slices to that first leaf's type.
+    T = promote_type(eltype(k.scratch), eltype(slice))
+    s = T === eltype(k.scratch) ? k.scratch : Vector{T}(undef, length(slice))
     length(s) == length(slice) || resize!(s, length(slice))
     copyto!(s, slice)
     k.f(s)
 end
+
+# Internal scalar reducers never retain a reference to their input slice.
+struct _ScalarKernel{F}
+    f::F
+end
+(k::_ScalarKernel)(slice) = k.f(slice)
 
 # A fresh, task-private instance of a kernel. Stateful kernel types say how to copy themselves;
 # everything else is shared by reference (see the note above).

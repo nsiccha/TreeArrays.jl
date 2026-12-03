@@ -350,11 +350,14 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
     end
 
     # The coordinate policy: the READ positions' coordinates must agree across leaves (an
-    # unlabelled axis agrees vacuously); the view carries the prototype's read coordinates.
+    # unlabelled axis agrees only with other unlabelled axes); the view carries the prototype's read coordinates.
     # Truncation preserves the label container (`values[1:target]`); thinning re-samples to a
     # `Vector`, since evenly-spread positions are not a range/tuple slice of the original.
     protovals = TreeArrays.meta(axis_dims[aligned_pos]).values
     aligned_values = if protovals === missing
+        all(leaf -> TreeArrays.meta(TreeArrays.dims(leaf)[aligned_pos]).values === missing, leaves) || error(
+            "TreeActualArray ragged alignment: aligned axis `:$dims` mixes unlabelled and labelled " *
+            "leaves -- no shared labels exist for the aligned positions")
         missing
     else
         reads = [TreeArrays.meta(TreeArrays.dims(leaf)[aligned_pos]).values for leaf in leaves]

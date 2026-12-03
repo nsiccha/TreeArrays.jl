@@ -1,10 +1,31 @@
-import { defineConfig } from 'vitepress'
-import { mathjaxPlugin } from './mathjax-plugin'
-import { juliaReplTransformer } from './julia-repl-transformer'
-import footnote from "markdown-it-footnote";
+import { defineConfig, type HeadConfig } from 'vitepress'
+import { tabsMarkdownPlugin } from 'vitepress-plugin-tabs'
+import { mathjaxPlugin } from './mathjax-plugin.ts'
+import { juliaReplTransformer } from './julia-repl-transformer.ts'
 import path from 'path'
+import footnote from 'markdown-it-footnote'
 
 const mathjax = mathjaxPlugin()
+await mathjax.init
+
+const baseTemp = {
+  base: 'REPLACE_ME_DOCUMENTER_VITEPRESS',// TODO: replace this in makedocs!
+}
+
+// Empty for standalone builds; deployment writes the shared list at this URL.
+const versionsJs = 'REPLACE_ME_DOCUMENTER_VITEPRESS_VERSIONS_JS'
+const versionsHead: HeadConfig[] = versionsJs ? [['script', { src: versionsJs }]] : []
+
+const navTemp = {
+  nav: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
+}
+
+const nav = [
+  ...navTemp.nav,
+  {
+    component: 'VersionPicker'
+  }
+]
 
 // https://vitepress.dev/reference/site-config
 export default defineConfig({
@@ -16,12 +37,19 @@ export default defineConfig({
   outDir: 'REPLACE_ME_DOCUMENTER_VITEPRESS', // This is required for MarkdownVitepress to work correctly...
   head: [
     ['link', { rel: 'icon', href: 'REPLACE_ME_DOCUMENTER_VITEPRESS_FAVICON' }],
+    ...versionsHead,
+    ['script', {src: `${baseTemp.base}siteinfo.js`}],
     // REPLACE_ME_DOCUMENTER_VITEPRESS_NOINDEX
   ],
-  
+
   markdown: {
+    // Documenter emits explicit, case-sensitive anchors for headings, API
+    // entries and citations. Preserve them when VitePress normalizes links.
+    anchor: { slugify: (anchor) => anchor },
+    component: { inlineTags: ['CitationPreview'] },
     codeTransformers: [juliaReplTransformer()],
     config(md) {
+      md.use(tabsMarkdownPlugin);
       md.use(footnote);
       mathjax.markdownConfig(md);
     },
@@ -39,8 +67,22 @@ export default defineConfig({
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '../components')
+        '@': path.resolve(import.meta.dirname, '../components')
       }
+    },
+    optimizeDeps: {
+      exclude: [
+        '@nolebase/vitepress-plugin-enhanced-readabilities/client',
+        'vitepress',
+        '@nolebase/ui',
+      ],
+    },
+    ssr: {
+      noExternal: [
+        // If there are other packages that need to be processed by Vite, you can add them here.
+        '@nolebase/vitepress-plugin-enhanced-readabilities',
+        '@nolebase/ui',
+      ],
     },
   },
   themeConfig: {
@@ -52,7 +94,7 @@ export default defineConfig({
         detailedView: true
       }
     },
-    nav: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
+    nav,
     sidebar: 'REPLACE_ME_DOCUMENTER_VITEPRESS',
     sidebarDrawer: 'REPLACE_ME_DOCUMENTER_VITEPRESS_SIDEBAR_DRAWER',
     editLink: 'REPLACE_ME_DOCUMENTER_VITEPRESS',

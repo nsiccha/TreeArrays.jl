@@ -191,7 +191,7 @@ using FlexiChains: FlexiChain, Parameter, Extra, VarName, @varname,
         @test coords(C, :draw) == collect(1:10)
         @test parent(C).y == parent(mc[Parameter(:y)])
         # multi-stat partial collapse rides over (:draw, :stat)
-        cs = collapse(chain, [mean, sum]; dims=:chain)
+        cs = collapse(chain, FlexiChains.CollapseFunctionVec.([mean, sum]); dims=:chain)
         CS = TreeData(cs)
         @test map(name, TreeArrays.dims(CS))[1:2] == (:draw, :stat)
         @test size(parent(CS).x, 1) == 10
@@ -202,7 +202,7 @@ using FlexiChains: FlexiChain, Parameter, Extra, VarName, @varname,
         mx = reshape(Float64.(1:20), 10, 2)
         chain = FlexiChain{Symbol}(10, 2,
             Dict(Parameter(:x) => mx, Parameter(:s) => fill("v", 10, 2)))
-        cs = collapse(chain, [mean, length]; dims=:both)
+        cs = collapse(chain, FlexiChains.CollapseFunctionVec.([mean, length]); dims=:both)
         S = TreeData(cs)
         @test length(parent(S).s) == 2
         @test any(ismissing, parent(S).s)

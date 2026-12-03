@@ -13,6 +13,15 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.5
+
+- Reject mismatched sibling dimensions or record fields before outer pooling.
+- Preserve retained kernel slices when pooled scratch storage is reused, and preserve wider numeric types in later record fields.
+- Read lazy record leaves once per gather and keep pooled slice dimensions in the callable type.
+- Forward the documented `threads` and `align` options through `@kernel` tree methods.
+- Reject mixed labelled/unlabelled axes in aligned numeric views in either sibling order.
+- Support FlexiChains 0.7 and refresh maintained documentation and application dependencies.
+
 ## 0.2.4
 
 - Compatibility: support NaNStatistics 1 alongside 0.6, retaining Julia 1.10
