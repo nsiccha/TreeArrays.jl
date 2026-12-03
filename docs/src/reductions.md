@@ -100,4 +100,6 @@ The plain-array method still returns the named tuple. The generated tree method 
 
 Built-in reducers enable threading by default. `mapslices` and generated `@kernel` methods opt in with `threads=true`. A threaded kernel must be safe to call concurrently and must not mutate input slices. Sorting reducers copy their slices into scratch storage; parallel tasks may each retain a buffer. Use `threads=false` to keep the calculation on the calling task.
 
+Sorting scratch follows each independent slice's element type. Reordering integer and floating-point record fields therefore does not change their values. Homogeneous slices reuse the same buffer; a slice with a different element type receives its own buffer.
+
 The [concentration example](trajectories.md) reduces draws for pointwise intervals and time for per-draw exposure, then summarizes the exposures.
