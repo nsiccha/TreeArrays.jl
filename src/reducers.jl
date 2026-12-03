@@ -40,7 +40,7 @@ supported. With `dims=nothing`, delegate to `var(parent(X); corrected)`.
 Threading and alignment follow [`mean`](@ref).
 """
 Statistics.var(X::TreeData; corrected::Bool=true, dims=nothing, threads::Bool=true, align=nothing) =
-    isnothing(dims) ? var(parent(X); corrected) : mapslices(v -> var(v; corrected), X; dims, threads, align)
+    isnothing(dims) ? var(parent(X); corrected) : mapslices(_ScalarKernel(v -> var(v; corrected)), X; dims, threads, align)
 
 """
     std(X::TreeData; dims=nothing, corrected=true, threads=true, align=nothing)
@@ -49,7 +49,7 @@ Standard deviation over named dimensions, with the options of [`var`](@ref).
 With `dims=nothing`, delegate to `std(parent(X); corrected)`.
 """
 Statistics.std(X::TreeData; corrected::Bool=true, dims=nothing, threads::Bool=true, align=nothing) =
-    isnothing(dims) ? std(parent(X); corrected) : mapslices(v -> std(v; corrected), X; dims, threads, align)
+    isnothing(dims) ? std(parent(X); corrected) : mapslices(_ScalarKernel(v -> std(v; corrected)), X; dims, threads, align)
 
 # quantile delegates to mapslices; pdim bundles the output axis name + values,
 # kept EXACTLY as given (Tuple stays Tuple, Vector stays Vector, Number stays

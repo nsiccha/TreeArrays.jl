@@ -75,8 +75,8 @@ macro kernel(spec, args...)
             "second argument, or say `coords=true`")
     end
     treemethod = (isnothing(explicit) ? arity == 2 : explicit) ?
-        :($nm(X::TreeData) = mapslices((s, c) -> TreeData($into => $nm(s, c)), X; dims=$reduces, coords=true)) :
-        :($nm(X::TreeData) = mapslices(s -> TreeData($into => $nm(s)), X; dims=$reduces))
+        :($nm(X::TreeData; threads::Bool=false, align=nothing) = mapslices((s, c) -> TreeData($into => $nm(s, c)), X; dims=$reduces, coords=true, threads, align)) :
+        :($nm(X::TreeData; threads::Bool=false, align=nothing) = mapslices(s -> TreeData($into => $nm(s)), X; dims=$reduces, threads, align))
     # a def -> also emit the plain array kernel; a bare name -> just wrap an existing function.
     esc(fdef isa Symbol ? treemethod : Expr(:block, fdef, treemethod))
 end
