@@ -13,6 +13,11 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.7
+
+- A record whose fields are separate reductions melts wide whatever the field order: a record-valued field (`quantile(X, (q05 = …, …); dims)`, `hdi`) after a scalar field now flattens to prefixed columns (`q_q05`, `hdi_lower`), as it already did when it came first, instead of advertising one column whose read threw `BoundsError`.
+- A record whose fields carry different coordinates (other labels, the same labels in another order, or a ragged field whose later subject differs) now refuses to melt by name. It used to melt silently under the first field's labels.
+
 ## 0.2.6
 
 - Match labels when gathering tuple-backed axes, including union/intersection alignment and unequal axis lengths. Conformable tuple results retain their tuple backing.

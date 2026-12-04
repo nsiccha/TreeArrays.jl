@@ -390,9 +390,18 @@ _wideschemachild(::Type{Prep}, ftypes) where Prep<:AbstractArray{<:TreeData} =
 _wideschemachild(::Type{Prep}, ftypes) where Prep<:Tuple{Vararg{TreeData}} =
     _wideschema_dispatch(eltype(Prep), NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
 _wideschemachild(::Type{Prep}, ftypes) where Prep<:AbstractArray =
-    _schematerminalfanout(ftypes, FT -> eltype(_parentof(FT)))
+    _wideschemaleaf(NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
 _wideschemachild(::Type{Prep}, ftypes) where Prep<:Tuple =
-    _schematerminalfanout(ftypes, FT -> eltype(_parentof(FT)))
+    _wideschemaleaf(NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
+
+# The REPRESENTATIVE (first) field's elements are plain values here, but another field's
+# may be TreeData: a record-valued reduction (`quantile(X, (q05 = …, …); dims)`, `hdi`)
+# beside `mean`. Such a field fans out on its own (`q_q05`, …), exactly as it does when
+# it comes first and `_wideschema_dispatch` sees a TreeData representative -- field
+# order must not decide whether a record melts (snag treearrays-one-w-9e960978: with
+# `mean` first the schema advertised one `q` column of records and reading it threw).
+_wideschemaleaf(etypes::NamedTuple) =
+    any(T -> T <: TreeData, values(etypes)) ? _schemafanout(etypes) : _schematerminalfanout(etypes, identity)
 
 # every field bottoms out to a terminal value HERE simultaneously (assumed,
 # per the STRUCTURAL-kind caveat above) -- `extractor` gets each field's OWN
@@ -867,12 +876,74 @@ function _plan_node(p::NamedTuple)
     rep = first(kids)
     all(map(k -> _planequal(k.plan, rep.plan), kids)) ||
         error("TreeArrays Tables adapter: record fields $(keys(p)) have inconsistent shape -- a record's fields lay out side by side over ONE shared row space, so fields of differing shape are not representable (regular/rectangular only). Melt each field on its own (one `TreeTable` per field -- e.g. one table per response).")
+    _checkfieldcoords(p)
     shared = all(map(k -> k.shared, kids)) && _sigsagree(values(p), _fieldsig)
     PlanNode(rep.plan, shared, rep)   # wide emit: the record contributes NO row-dim of its own (decision 1kpyu7n) -- fields
                                        # become columns, not extra rows; their (validated-identical) deeper shape is the row-dim.
 end
 _fieldplan(v::TreeData) = _plan(v)
 _fieldplan(v) = PlanNode(DensePlan(()), true, nothing)
+
+# ---- record fields must carry the SAME coordinates (snag treearrays-one-w-9e960978).
+#      A record's fields share ONE row space, and every axis/fixed column above the
+#      point where the fields diverge in kind is read off the FIRST field (`wfp`,
+#      `_buildwide_parent`). So a second field whose labels are reordered or different
+#      (`(mean = mean(X; dims=:draw), other = mean(Y; dims=:draw))` with `Y` labelled
+#      differently) would melt its values under the first field's labels -- a
+#      valid-looking wrong table (decision 16fwcnx). Until a64be4f this refused by name;
+#      that commit routed record fields through the per-row walk that is right for
+#      SIBLINGS (each owns its rows) but not for fields (they share rows). Compared:
+#      every live (axis or fixed) dim's name, kind and values, at every position, down
+#      to where the fields stop sharing structure. Ghosts emit no column and may differ
+#      (a raw `observed` tree beside a reduction). Plain scalar fields carry nothing to
+#      compare, so a record of scalars -- every reduction's per-slice leaf -- costs
+#      nothing here.
+function _checkfieldcoords(p::NamedTuple)
+    rep = first(values(p))
+    all(map(v -> _coordsame(v, rep), values(p))) && return nothing
+    k = findfirst(v -> !_coordsame(v, rep), values(p))
+    bad = keys(p)[k]
+    d = _coorddiff(values(p)[k], rep)
+    what = d === nothing ? "their coordinates" : "dim `:$d`'s coordinates"
+    error("TreeArrays Tables adapter: record field `:$bad` disagrees with field `:$(first(keys(p)))` on " *
+          "$what -- a record's fields lay out side by side over ONE shared row space, and its " *
+          "coordinate columns are read from the first field, so every field must carry the same " *
+          "labels in the same order. Build the fields' trees with identical labels, or melt each " *
+          "field on its own (one `TreeTable` per field).")
+end
+
+_coordsame(a::TreeData, b::TreeData) =
+    _sigmatch(_livesig(TreeArrays.dims(a)...), _livesig(TreeArrays.dims(b)...)) && _childcoordsame(parent(a), parent(b))
+_coordsame(a, b) = true   # a plain scalar field: no coordinates (the shape check already ran)
+
+_livesig() = ()
+_livesig(d::TreeDim, rest::TreeDim...) = _dimkind(d) === :ghost ? _livesig(rest...) :
+    (name(d) => (_dimkind(d), meta(d).values), _livesig(rest...)...)
+
+const _TreeSeq = Union{AbstractArray{<:TreeData},Tuple{TreeData,Vararg{TreeData}}}
+function _childcoordsame(p::_TreeSeq, q::_TreeSeq)
+    length(p) == length(q) || return false
+    for (x, y) in zip(p, q)
+        _coordsame(x, y) || return false
+    end
+    true
+end
+_childcoordsame(p::TreeData, q::TreeData) = _coordsame(p, q)   # bookkeeping wrappers
+_childcoordsame(p, q) = true   # plain leaves, nested records (each nested field melts its own prefixed columns), or fields diverging in kind here
+
+# The first live dim whose coordinates differ, for the refusal message only.
+function _coorddiff(a, b)
+    (a isa TreeData && b isa TreeData) || return nothing
+    sa, sb = _livesig(TreeArrays.dims(a)...), _livesig(TreeArrays.dims(b)...)
+    for x in sa
+        y = findfirst(s -> first(s) === first(x), sb)
+        (y === nothing || !_sigmatch(last(x), last(sb[y]))) && return first(x)
+    end
+    for y in sb
+        any(x -> first(x) === first(y), sa) || return first(y)
+    end
+    nothing
+end
 
 # ---- coordinate signature: `_plan`'s recursive shape, collecting
 #      `name => values` pairs instead of sizes (see the guard comment
@@ -1173,10 +1244,21 @@ function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Tuple{Vararg{Tree
     k = _repidx(length(p), pn.plan)   # one index serves every field -- fields are `_planequal`, so this level's offsets are identical across them
     _buildwide(ctx, map(v -> parent(v)[k], fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
 end
-_buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::AbstractArray, offset, pn, walk::Bool, fieldpath, wfp) =
-    _buildterminalfanout(ctx, fields, v -> eltype(parent(v)), offset, fieldpath)
-_buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Tuple, offset, pn, walk::Bool, fieldpath, wfp) =
-    _buildterminalfanout(ctx, fields, v -> eltype(parent(v)), offset, fieldpath)
+_buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Union{AbstractArray,Tuple}, offset, pn, walk::Bool, fieldpath, wfp) =
+    _anytreeelt(fields) ? _buildmixedleaf(ctx, fields, offset, pn, walk, fieldpath) :
+                          _buildterminalfanout(ctx, fields, v -> eltype(parent(v)), offset, fieldpath)
+
+# The build twin of `_wideschemaleaf`: the representative field holds plain values, another
+# holds TreeData elements (records). Fan every field out on its own from one representative
+# position -- what `_buildwidechild(::AbstractArray{<:TreeData})` does when the record-valued
+# field comes first -- handing the record fields the plan of the first TreeData element.
+_anytreeelt(fields::NamedTuple) = any(map(v -> eltype(parent(v)) <: TreeData, values(fields)))
+function _buildmixedleaf(ctx::BuildCtx, fields::NamedTuple, offset, pn, walk::Bool, fieldpath)
+    k = _repidx(length(parent(first(values(fields)))), pn.plan)
+    els = map(v -> parent(v)[k], fields)
+    tel = els[findfirst(x -> x isa TreeData, values(els))]
+    _buildfanout(ctx, els, offset, _plan(tel), walk || !pn.shared, fieldpath)
+end
 
 # every field bottoms out to a terminal value HERE simultaneously (guaranteed
 # by the pre-validated shared-rowdims invariant) -- each field's OWN concrete
