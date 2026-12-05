@@ -71,11 +71,17 @@ _ntasks(n, work, threads::Bool) =
 #   * a kernel that throws rethrows the exception of the EARLIEST failing chunk, unwrapped -- each
 #     chunk stops at its own first failure, so that is the same cell, and the same exception, the
 #     serial loop would have thrown.
-function _tmap(body::B, k, xs::AbstractArray, work::Integer, threads::Bool) where B
+# The serial path is `_serialmap`, NOT Base's `map`, for inference. The gather kernels (`_leafreduce`)
+# themselves `map` inside `body`, so a Base `map` here put a second `Base._collect` frame on the
+# inference stack below the first. Inference read that as recursion and widened the result to
+# `Vector{_A} where _A`, and only for whichever kernel was compiled FIRST: a gathered `mean`
+# inferred or not depending on whether some other reduction had already been compiled.
+function _tmap(body::B, k::K, xs::AbstractArray, work::Integer, threads::Bool) where {B,K}
     n  = length(xs)
-    nt = _ntasks(n, work, threads)
-    nt < 2 && return map(x -> body(k, x), xs)
+    n == 0 && return _emptymap(body, k, xs)
     cis = vec(CartesianIndices(xs))
+    nt = _ntasks(n, work, threads)
+    nt < 2 && return _serialmap(body, k, xs, cis)
     x1  = body(k, xs[cis[1]])
     out = similar(xs, typeof(x1))
     out[cis[1]] = x1
@@ -85,11 +91,44 @@ function _tmap(body::B, k, xs::AbstractArray, work::Integer, threads::Bool) wher
         Threads.@spawn _tmapchunk!(out, body, kk, xs, cis, r)
     end
     _tmapsync(tasks) && return out
-    map(x -> body(k, x), xs)           # some cell's type differed from cell 1's: widen exactly as Base
+    _serialmap(body, k, xs, cis)       # some cell's type differed from cell 1's: widen exactly as Base
+end
+
+# Base's `map` over an empty array: the element type `map` would infer for the cells (the same
+# `@default_eltype` rule), without running the kernel.
+_emptymap(body::B, k::K, xs) where {B,K} = similar(xs, Base.@default_eltype(Base.Generator(x -> body(k, x), xs)))
+
+# `map(x -> body(k, x), xs)` for a non-empty `xs`, as Base computes it: cell 1 fixes the element
+# type, and a later cell of another type widens it to `promote_typejoin` of the two, keeping the
+# cells already written. When `body` infers to one concrete type, the widening branch is dead
+# code to inference and the result type is concrete. `k::K`: a kernel that is only passed
+# through is a `Function`, which Julia does not specialize on unless forced, so `body(k, x)`
+# would dispatch dynamically per cell.
+function _serialmap(body::B, k::K, xs, cis) where {B,K}
+    x1  = body(k, xs[cis[1]])
+    out = similar(xs, typeof(x1))
+    out[cis[1]] = x1
+    _serialfill!(out, body, k, xs, cis, 2)
+end
+function _serialfill!(out::AbstractArray{T}, body::B, k::K, xs, cis, j0) where {T,B,K}
+    for j in j0:length(cis)
+        I = cis[j]
+        v = body(k, xs[I])
+        if !(v isa T)
+            wide = similar(out, Base.promote_typejoin(T, typeof(v)))
+            for i in 1:j-1
+                wide[cis[i]] = out[cis[i]]
+            end
+            wide[I] = v
+            return _serialfill!(wide, body, k, xs, cis, j + 1)
+        end
+        out[I] = v
+    end
+    out
 end
 
 # A function barrier, so each task's loop specializes on the kernel and the output element type.
-function _tmapchunk!(out::AbstractArray{T}, body::B, k, xs, cis, r) where {T,B}
+function _tmapchunk!(out::AbstractArray{T}, body::B, k::K, xs, cis, r) where {T,B,K}
     for j in r
         I = cis[j]
         v = body(k, xs[I])
