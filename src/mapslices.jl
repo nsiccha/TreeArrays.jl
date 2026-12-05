@@ -611,11 +611,17 @@ end
 # arrays are referenced, never copied or stacked), so a consumer holding per-chain @mmap'd matrices as a
 # `(chain -> (draw,param))` tree pools across chains WITHOUT an eager `hcat` into a dense block. A
 # purely-inner reduce never reaches here (the recursion in `_mapslices` handles it).
-_isstraddle(X::TreeRaggedArray, ::Val{want}) where want = begin
-    alldims = TreeArrays.dims(X)
-    outer   = ntuple(i -> name(alldims[i]), ndims(parent(X)))
-    any(nm -> nm in outer, want) || return false          # outer axis not reduced here: not a straddle
-    any(nm -> !(nm in map(name, alldims)), want)          # ...and some named dim lives inside the leaves
+#
+# Every name compared here is a type parameter, so the answer is decided per TYPE, at compile time
+# (`@generated`, as `_absentnames` is). As a runtime `Bool` it left both of `_mapslices`'s paths
+# live, and a pooled `mean(chains; dims=(:draw, :chain))` inferred as the Union of the straddle's
+# result and the outer gather's (the "two-shape union" of the 0.2.6 audit).
+_isstraddle(X::TreeRaggedArray, valwant::Val) = _isstraddle(typeof(X), valwant)
+@generated function _isstraddle(::Type{X}, ::Val{want}) where {X<:TreeRaggedArray, want}
+    names = map(name, Tuple(fieldtype(fieldtype(X, :meta), :dims).parameters))
+    outer = names[1:ndims(fieldtype(X, :parent))]
+    any(nm -> nm in outer, want) || return false           # outer axis not reduced here: not a straddle
+    any(nm -> !(nm in names), want)                        # ...and some named dim lives inside the leaves
 end
 
 # Pool this ragged node's OUTER axis together with the named LEAF-INNER dims, keeping the un-named inner
