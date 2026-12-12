@@ -13,6 +13,12 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.8
+
+- Reductions now reject a record's field axis in `dims` and name it in the error.
+  For a record with fields along `:stat`, `mean(r; dims=(:stat, :draw))` used to
+  silently reduce only `:draw`. Use `mean(r; dims=:draw)` for a mean per field.
+
 ## 0.2.7
 
 - A record whose fields are separate reductions melts wide whatever the field order: a record-valued field (`quantile(X, (q05 = …, …); dims)`, `hdi`) after a scalar field now flattens to prefixed columns (`q_q05`, `hdi_lower`), as it already did when it came first, instead of advertising one column whose read threw `BoundsError`.
