@@ -481,6 +481,8 @@ Apply `f` to each slice along the named dimensions and return a [`TreeData`](@re
 (to collapse the dimensions) or a tree (to introduce an output axis or record).
 Wrap a named-tuple result with `TreeData(name => result)`. Reduced dimensions
 remain in metadata but no longer contribute array axes.
+Reductions act on each record field independently. Naming the record's field
+axis in `dims` raises an `ArgumentError`, even alongside a reducible dimension.
 
 For one labelled dimension, `coords=true` passes its coordinate vector as a
 second argument to `f`. An unlabelled dimension cannot supply coordinates.
@@ -556,6 +558,9 @@ Base.@constprop :aggressive function Base.mapslices(f, X::TreeNamedTuple; dims, 
 end
 function _mapslices(f, X::TreeNamedTuple, valwant::Val{want}, threads::Bool, align) where want
     rec  = outerdim(X)
+    name(rec) in want && throw(ArgumentError(
+        "TreeArrays: cannot reduce record field axis $(repr(name(rec))) in dims=$want. " *
+        "Choose dimensions within the fields to reduce each field independently."))
     inner, ghosts = _splitrecord(TreeArrays.dims(X), Val(name(rec)))   # rec enumerates the fields, not an inner axis
     newfields = map(v -> _mapslices(f, _aschild(v, inner), valwant, threads, align), parent(X))   # `_mapslices`: children never re-assert
     sample = first(newfields)

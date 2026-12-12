@@ -1,3 +1,29 @@
+@testitem "record reductions cannot skip the field axis" begin
+    # A field-wise reduction preserves the record axis, so it cannot satisfy
+    # a request to reduce that axis too (decision 1cw29xd).
+    r = TreeData(:stat => (a = TreeData([1.0, 2, 3], :draw),
+                           b = TreeData([10.0, 20, 30], :draw)))
+    for dims in (:stat, (:stat, :draw), (:draw, :stat))
+        @test_throws "record field axis :stat" mean(r; dims)
+    end
+    m = mean(r; dims=:draw)
+    @test parent(m.a) == 2.0
+    @test parent(m.b) == 20.0
+
+    # Inner records use the same check, even when the public entry is ragged.
+    nested = TreeData([r], :subject)
+    @test_throws "record field axis :stat" mapslices(sum, nested; dims=[:draw, :stat])
+    @test_throws "exists nowhere in this tree" mean(r; dims=(:draw, :stta))
+    @test_throws "exists nowhere in this tree" mean(r; dims=(:stat, :stta))
+    mixed = TreeData(:stat => (a = r.a, b = TreeData([4.0, 5], :other)))
+    @test_throws "heterogeneous-dims shape" mean(mixed; dims=:draw)
+
+    # A record can still pool unequal draw counts across chains within a field.
+    chains = TreeData([r.a, TreeData([10.0], :draw)], :chain)
+    pooled = mean(TreeData(:stat => (a = chains,)); dims=(:draw, :chain))
+    @test parent(pooled.a) == 4.0
+end
+
 # A posterior summary table -- one wide row per kept coordinate, a column per
 # statistic -- from one draw tree (snag treearrays-one-w-9e960978). Two routes:
 # one `@kernel` record (one call, one tree walk), or a record whose fields are
