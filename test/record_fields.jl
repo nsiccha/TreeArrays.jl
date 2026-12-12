@@ -9,6 +9,9 @@
     m = mean(r; dims=:draw)
     @test parent(m.a) == 2.0
     @test parent(m.b) == 20.0
+    @test size(m, :stat) == 2
+    @test coords(m, :stat) == (:a, :b)
+    @test_throws "record field axis :stat" mean(m; dims=:stat)
 
     # Inner records use the same check, even when the public entry is ragged.
     nested = TreeData([r], :subject)
@@ -22,6 +25,68 @@
     chains = TreeData([r.a, TreeData([10.0], :draw)], :chain)
     pooled = mean(TreeData(:stat => (a = chains,)); dims=(:draw, :chain))
     @test parent(pooled.a) == 4.0
+end
+
+@testitem "numeric record views share labels in physical axis order" begin
+    using Tables, OffsetArrays
+
+    labels = [:a, :b, :c]
+    data = [1.0 10 100; 3 30 300]
+    f = TreeData(data, :draw, :coef => labels)
+    record(g) = TreeData(:field => (left=f, right=g))
+
+    # A reordered field used to present 200 under :a, whose mean is 2.
+    for g in (selectdim(f, :coef => [3, 2, 1]),
+              TreeData(data, :draw, :coef => [:a, :b, :x]),
+              TreeData(data, :draw, :coef))
+        r = mean(record(g); dims=:draw)
+        @test_throws "record field `:right` disagrees with field `:left` on dim `:coef`" TreeActualArray(r)
+        @test_throws "record field `:right` disagrees" Tables.columns(r)
+    end
+    @test_throws "dim `:other`" TreeActualArray(record(TreeData(data, :draw, :other => labels)))
+    square = zeros(2, 2)
+    @test_throws "dim `:y`" TreeActualArray(TreeData(:field => (
+        left=TreeData(square, :x, :y), right=TreeData(square, :y, :x))))
+
+    r = mean(record(f); dims=:draw)
+    a = TreeActualArray(r)
+    @test size(r, :field) == size(a, 2) == 2
+    @test coords(outerdim(r)) == coords(r, :field) == (:left, :right)
+    @test coords(dims(a)[1]) === labels
+    @test coords(dims(a)[2]) == (:left, :right)
+    @test TreeArrays.name.(dims(a)) == (:coef, :field, :draw)
+    @test collect(a) == [2.0 2; 20 20; 200 200]
+    @test Tables.columntable(r).right == a[:, 2]
+    @test_throws "record field axis :field" mean(r; dims=:field)
+
+    # A raw field inherits the container axes. Wrapped fields retain their
+    # own labels, and reduced dimensions need not occur in both fields.
+    raw = [4.0, 40, 400]
+    mixed = TreeData(:field => (raw=OffsetArray(raw, -1), reduced=r.left), :coef => labels)
+    mixedview = TreeActualArray(mixed)
+    @test mixedview[:, 1] == raw
+    @test mixedview[:, 2] == parent(r.left)
+    raw[1] = -1
+    @test mixedview[1, 1] == -1
+    @test_throws "dim `:coef`" TreeActualArray(TreeData(
+        :field => (raw=raw, reduced=r.left), :coef => reverse(labels)))
+    @test_throws "declared axes" TreeActualArray(TreeData(
+        :field => (left=r.left, right=r.right), :coef => reverse(labels)))
+
+    # Two inner records can each be consistent but disagree with one another
+    # below the record boundary. Both inner axes are visible on the view.
+    inner(v) = TreeData(:stat => (lo=v, hi=v))
+    outer(v) = TreeData(:response => (first=inner(f), second=v))
+    reversed = selectdim(f, :coef => [3, 2, 1])
+    @test_throws "dim `:coef`" TreeActualArray(outer(inner(reversed)))
+    @test_throws "dim `:coef`" TreeActualArray(outer(TreeData(:stat => (lo=f, hi=reversed))))
+    @test_throws "dim `:stat`" TreeActualArray(outer(TreeData(:stat => (hi=f, lo=f))))
+    b = TreeActualArray(outer(inner(TreeData(OffsetArray(data, 2, -1), :draw, :coef => Tuple(labels)))))
+    @test TreeArrays.name.(dims(b)) == (:draw, :coef, :stat, :response)
+    @test coords(dims(b)[2]) === labels
+    @test b[:, :, 2, 2] == data
+    data[2, 3] = 900
+    @test b[2, 3, 1, 2] == b[2, 3, 2, 1] == 900
 end
 
 # A posterior summary table -- one wide row per kept coordinate, a column per

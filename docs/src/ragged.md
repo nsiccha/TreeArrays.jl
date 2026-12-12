@@ -42,6 +42,8 @@ Tables.rowtable(contributors)
 
 Without `align`, a kept axis must agree across leaves in both length and labels. Explicit alignment is required even when a positional pairing would happen to fit the shapes.
 
+Matching preserves the original coordinate values across numeric types. For example, the integer `16777217` and `Float32(16777216)` remain separate labels. When several axes need alignment, every combination in the output grid must have a contributor. An empty intersection or a gap in the grid raises an error.
+
 The same rule applies to tuple-backed axes, including tuple-valued quantile levels. Matching axes retain tuple backing; an aligned result uses an array over the resulting labels.
 
 ## Pooled samples

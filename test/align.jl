@@ -99,3 +99,89 @@
         @test Tables.columnnames(Tables.columns(TreeTable(q))) == (:time, :lower, :median, :upper)
     end
 end
+
+@testitem "exact labels and sparse aligned contributions" begin
+    using Statistics, OffsetArrays
+
+    @testset "distinct numeric labels survive both input orders" begin
+        # Converting the first label to Float32 before matching used to drop 11.
+        a = TreeData([11.], :id => [16777217])
+        b = TreeData([33.], :id => Float32[16777216])
+        for leaves in ([a, b], [b, a])
+            x = TreeData(leaves, :subject)
+            pooled = TreeData([TreeData(reshape(parent(l), 1, :), :draw, :id => coords(l, :id))
+                               for l in leaves], :subject)
+            for (tree, dims) in ((x, :subject), (pooled, (:draw, :subject)))
+                m = mean(tree; dims, align=:union)
+                @test coords(m, :id) == [16777216, 16777217]
+                @test parent(m) == [33., 11.]
+                @test parent(mapslices(length, tree; dims, align=:union)) == [1, 1]
+                @test_throws "share no" mean(tree; dims, align=:intersect)
+            end
+        end
+        # A truly shared label still pools. The other two stay distinct.
+        c = TreeData([1., 11.], :id => [1, 16777217])
+        d = TreeData([3., 33.], :id => Float32[1, 16777216])
+        for leaves in ([c, d], [d, c])
+            x = TreeData(leaves, :subject)
+            @test parent(mean(x; dims=:subject, align=:union)) == [2., 33., 11.]
+            @test parent(mean(x; dims=:subject, align=:intersect)) == [2.]
+            @test parent(mapslices(length, x; dims=:subject, align=:union)) == [2, 1, 1]
+        end
+    end
+
+    @testset "several outer axes and shifted local indices" begin
+        grid(a, b) = TreeData(reshape([a, b], 1, 2), :site => [:a], :subject => [1, 2])
+        a = TreeData(OffsetArray([1.], -1), :time => [1])
+        b = TreeData([3.], :time => [2])
+        dims = (:site, :subject)
+        m = mean(grid(a, b); dims, align=:union)
+        @test coords(m, :time) == [1, 2]
+        @test parent(m) == [1., 3.]
+        same = mean(grid(a, TreeData([3.], :time => [1])); dims, align=:union)
+        @test axes(same, :time) == 0:0
+        @test same[0] == 2.
+        @test_throws "no longer form a grid" mapslices((v, t) -> sum(v), grid(a, b);
+                                                        dims, coords=true, align=:union)
+        c = TreeData(OffsetArray([1. 10.; 3. 30.], 0, -1), :draw, :time => [1, 2])
+        d = TreeData([100. 4.; 300. 6.], :draw, :time => [3, 2])
+        pooled = mean(grid(c, d); dims=(:site, :subject, :draw), align=:union)
+        @test coords(pooled, :time) == [1, 2, 3]
+        @test parent(pooled) == [2., 12.5, 200.]
+
+        # A second axis can still have a common, shifted grid when time
+        # needs alignment. Its origin comes from the first leaf.
+        l = TreeData(OffsetArray([1. 10.; 3. 30.], -1, 0), :coef, :time => [1, 2])
+        r = TreeData([100. 4.; 300. 6.], :coef, :time => [3, 2])
+        gathered = mean(grid(l, r); dims, align=:union)
+        @test axes(gathered, :coef) == 0:1
+        @test collect(gathered) == [1. 7. 100.; 3. 18. 300.]
+        withdraw(x) = TreeData(reshape(parent(x), 1, 2, 2), :draw, :coef, :time => coords(x, :time))
+        lc = TreeData(OffsetArray(reshape(collect(l), 1, 2, 2), 0, -1, 0), :draw, :coef, :time => [1, 2])
+        both = mean(grid(lc, withdraw(r)); dims=(:site, :subject, :draw), align=:union)
+        @test axes(both, :coef) == 0:1
+        @test collect(both) == collect(gathered)
+    end
+
+    @testset "several aligned axes must cover their grid" begin
+        cell(x, y, v) = TreeData(fill(v, 1, 1), :x => [x], :y => [y])
+        leaves = [cell(1, 1, 11.), cell(2, 2, 22.)]
+        @test_throws "no leaf carries" mean(TreeData(leaves, :s); dims=:s, align=:union)
+        full = [leaves..., cell(2, 1, 21.), cell(1, 2, 12.)]
+        @test parent(mean(TreeData(full, :s); dims=:s, align=:union)) == [11. 12.; 21. 22.]
+    end
+
+    @testset "disjoint singletons visit one contributor per output" begin
+        for n in (16, 32, 64)
+            ds = [TreeDim(:id, [j]) for j in 1:n]
+            axis = TreeArrays._alignaxis(ds, ones(Int, n), :union)
+            index = TreeArrays._contributors((axis,), n, :union)
+            @test sum(length, axis[2]) == n
+            @test sum(length, values(index.entries)) == n
+            @test sum(i -> length(TreeArrays._atlabel(index, CartesianIndex(i))), 1:n) == n
+            x = TreeData([TreeData(fill(j, 1, 1), TreeDim(:draw), ds[j]) for j in 1:n], :subject)
+            @test vec(parent(sum(x; dims=:subject, align=:union))) == 1:n
+            @test parent(sum(x; dims=(:subject, :draw), align=:union)) == 1:n
+        end
+    end
+end

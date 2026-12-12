@@ -29,6 +29,18 @@
     @test reads[] == 20
 end
 
+@testitem "named axes compare origins while size compares lengths" begin
+    using OffsetArrays
+    a = TreeData(OffsetArray([1., 2.], -1), :time)
+    b = TreeData([3., 4.], :time)
+    for tree in (TreeData([a, b], :group), TreeData(:field => (; a, b)))
+        @test size(tree, :time) == 2
+        @test_throws "different indices" axes(tree, :time)
+    end
+    @test axes(TreeData([a, a], :group), :time) == 0:1
+    @test axes(TreeData(:field => (a=a, b=a)), :time) == 0:1
+end
+
 @testitem "named-axis lookup preserves agreement and errors" begin
     leaf(n) = TreeData(zeros(n), :time => 1:n)
     record = TreeData(:field => (a = leaf(3), b = leaf(3)))

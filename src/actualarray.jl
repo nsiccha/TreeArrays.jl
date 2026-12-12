@@ -26,9 +26,12 @@
 
 A read-only numeric `AbstractArray` view that retains its tree and reads through
 the existing backing. Dense leaves, homogeneous records, scalar terminals, and
-grids of homogeneous numeric scalar leaves are supported. Record axes follow
-the inner physical axes. Fixed and reduced dimensions remain in `dims(A)` but
-do not add array axes. `parent(A)` returns the tree; `Array(A)` copies values.
+grids of homogeneous numeric scalar leaves are supported. Dense and record
+views use one-based positions even for shifted backing axes. Scalar grids
+retain their outer array axes. Record axes follow the inner physical axes.
+Fields must agree on live dimensions and coordinate order, including nested
+record axes. Fixed and reduced dimensions remain in `dims(A)` but do not add
+array axes. `parent(A)` returns the tree; `Array(A)` copies values.
 
 Keep shape, coordinates, and terminal types unchanged while a view exists.
 A view of a reduced result aliases that result, not the reducer's original
@@ -37,8 +40,10 @@ unsupported by the plain constructor.
 
 For a one-level vector of array-backed ragged leaves, name both `dims` and
 `align`. `:truncate_min` selects leading positions up to the shortest length;
-`:thin_min` selects evenly spread positions; `:error_equal` requires equal
-lengths. Coordinates at the selected positions must agree across leaves.
+`:thin_min` selects evenly spread positions, keeping the first position of
+each leaf when the shortest length is one. `:error_equal` requires equal
+lengths. Empty inputs are rejected. Coordinates at the selected positions
+must agree across leaves.
 Other leaf axes must match in length and coordinates. The outer sibling axis
 is inserted immediately after the aligned inner axis. These policies select
 positions without interpolation.
@@ -56,11 +61,24 @@ end
 
 Base.size(A::TreeActualArray) = getfield(A, :size)
 Base.IndexStyle(::Type{<:TreeActualArray}) = IndexCartesian()
-Base.getindex(A::TreeActualArray{T,N}, I::Vararg{Int,N}) where {T,N} = _actualat(getfield(A, :tree), I)::T
+@inline function Base.getindex(A::TreeActualArray{T,N}, I::Vararg{Int,N}) where {T,N}
+    @boundscheck checkbounds(A, I...)
+    _actualat(parent(A), I)::T
+end
 # the wrapped tree is reachable, and the dim LABELS survive the crossing into array-land
 # (the whole point over a bare `parent(X)`): `parent(A)` is the TreeData, `dims(A)` its axes.
 Base.parent(A::TreeActualArray) = getfield(A, :tree)
-dims(A::TreeActualArray) = dims(getfield(A, :tree))
+dims(A::TreeActualArray) = _actualdims(parent(A))
+
+# A record may only declare its own field axis. Expose the common axes of
+# wrapped children as well, in the same order as the numeric index walk.
+_actualdims(X::TreeData) = dims(X)
+function _actualdims(X::TreeNamedTuple)
+    inner, extra = _splitrecord(dims(X), Val(name(outerdim(X))))
+    ds = _actualdims(_aschild(first(parent(X)), inner))
+    physical, metadata = _splitrecord(ds, Val(Symbol()))
+    (physical..., outerdim(X), metadata..., _exclude(extra, Val(map(name, ds)))...)
+end
 
 # ---- size: descend, promoting the record axis; enforce homogeneity (ragged/heterogeneous error).
 _actualsize(X::TreeArray) = size(parent(X))     # numeric leaf: real axes ARE parent's axes
@@ -83,6 +101,14 @@ function _actualsize(X::TreeNamedTuple)
     elts = map(_actualeltfield, values(p))
     allequal(elts) || error(
         "TreeActualArray: record `$(name(outerdim(X)))` fields have differing eltypes $(elts) — not a single-eltype array")
+    inner = _innerdims(X)
+    fields = map(v -> _aschild(v, inner), p)
+    _checkfieldcoords(fields, _actualdims, "TreeActualArray")
+    if !isempty(inner)
+        d = _coorddiff(inner, filter(_isaxis, _actualdims(first(fields))))
+        d === nothing || error("TreeActualArray: record field `:$(first(keys(p)))` disagrees " *
+                               "with the record's declared axes on dim `:$d`'s coordinates.")
+    end
     (first(reps)..., length(p))                 # inner field axes ++ record axis (trailing)
 end
 # An outer axis of sub-trees is refused even when the leaves agree — but UNEQUAL
@@ -100,8 +126,8 @@ function _actualsize(X::TreeRaggedArray)
         "is not a supported shape yet, even when rectangular (slicing to a common length does " *
         "not unblock it) — feed a dense leaf (`TreeData(arr3d, :draw, :chain, :param)`) or a " *
         "homogeneous NamedTuple record (`TreeData(:param => (; …), :draw, :chain)`)")
-    (names1, sizes1) = sigs[1]
-    k = findfirst(s -> s != sigs[1], sigs)
+    (names1, sizes1) = first(sigs)
+    k = findfirst(s -> s != first(sigs), sigs)
     (namesk, sizesk) = sigs[k]
     detail = if namesk != names1
         "leaf $k carries axes $namesk where leaf 1 carries $names1"
@@ -127,7 +153,7 @@ _actualeltfield(v)                 = typeof(v)
 #      dims order, record LAST). A leaf indexes its backing array directly; a record splits off
 #      the trailing record index, picks that field (homogeneous ⇒ `values(p)[k]` stays
 #      type-stable), and recurses on the remaining inner indices. Nothing is materialized.
-_actualat(X::TreeArray, I::NTuple{M,Int}) where M = parent(X)[I...]
+_actualat(X::TreeArray, I::NTuple{M,Int}) where M = _actualatfield(parent(X), I)
 _actualat(X::TreeData{<:Number}, ::Tuple{}) = parent(X)
 function _actualat(X::TreeNamedTuple, I::NTuple{M,Int}) where M
     inner = ntuple(k -> I[k], Val(M - 1))       # compile-time split — M is a type param
@@ -135,7 +161,7 @@ function _actualat(X::TreeNamedTuple, I::NTuple{M,Int}) where M
 end
 _actualat(X::TreeRaggedArray, I::Tuple) = error("TreeActualArray: ragged not supported")   # unreachable (ctor errors) — defensive
 
-_actualatfield(v::AbstractArray, inner::Tuple) = v[inner...]
+_actualatfield(v::AbstractArray, inner::Tuple) = _atposition(v, inner)
 _actualatfield(v::TreeData, inner::Tuple)      = _actualat(v, inner)
 _actualatfield(v, ::Tuple)                     = v            # scalar field terminal
 
@@ -255,14 +281,14 @@ dims(A::_AlignedRaggedTreeActualArray) = getfield(A, :tree_dims)
     outer_pos = getfield(A, :outer_pos)
     aligned_pos = getfield(A, :aligned_pos)
     sibling = I[outer_pos]
-    leaf = parent(getfield(A, :tree))[sibling]
+    leaf = _atposition(parent(parent(A)), sibling)
     child_I = ntuple(Val(N - 1)) do child_pos
         out_pos = child_pos < outer_pos ? child_pos : child_pos + 1
         child_pos == aligned_pos ?
             getfield(A, :aligned_indices)[sibling][I[out_pos]] :
             I[out_pos]
     end
-    parent(leaf)[child_I...]
+    _atposition(parent(leaf), child_I)
 end
 
 function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=nothing,
@@ -310,7 +336,9 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
     # (mixed provenance), would silently misalign positions. Fixed-dim VALUES are not
     # cross-checked (decision 4b3vcd's beta case, same as the pooled straddle).
     refsig = map(d -> TreeArrays.name(d) => _dimkind(d), child_dims)
-    for (j, leaf) in pairs(leaves)
+    lengths = Vector{Int}(undef, length(leaves))
+    for (j, leaf) in enumerate(leaves)
+        lengths[j] = size(parent(leaf), aligned_pos)
         j == 1 && continue
         ok = ndims(parent(leaf)) == child_ndims &&
             map(d -> TreeArrays.name(d) => _dimkind(d), TreeArrays.dims(leaf)) == refsig
@@ -333,15 +361,14 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
             "TreeActualArray ragged alignment: non-aligned axis `:$(TreeArrays.name(axis_dims[pos]))` has inconsistent coordinates")
     end
 
-    lengths = [size(parent(leaf), aligned_pos) for leaf in leaves]
     target = minimum(lengths)
     target > 0 || error("TreeActualArray ragged alignment: leaves contain no aligned positions")
     aligned_indices = if align === :error_equal
         allequal(lengths) || error(
             "TreeActualArray ragged alignment: align=:error_equal requires equal lengths; got $lengths")
-        [Base.OneTo(target) for _ in leaves]
-    elseif align === :truncate_min
-        [Base.OneTo(target) for _ in leaves]
+        [Base.OneTo(target) for _ in lengths]
+    elseif align === :truncate_min || (align === :thin_min && target == 1)
+        [Base.OneTo(target) for _ in lengths]
     elseif align === :thin_min
         [round.(Int, range(1, n; length=target)) for n in lengths]
     else
@@ -360,18 +387,19 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
             "leaves -- no shared labels exist for the aligned positions")
         missing
     else
-        reads = [TreeArrays.meta(TreeArrays.dims(leaf)[aligned_pos]).values for leaf in leaves]
         # A leaf that is UNLABELLED where the prototype is labelled reads `missing` -- which
         # disagrees with every label vector below (loud, by name), never silently.
-        readcoords(v, idx) = v === missing ? missing : [v[i] for i in idx]
-        ref = readcoords(reads[1], aligned_indices[1])
-        for k in 2:length(leaves)
-            _poolcoordsagree(readcoords(reads[k], aligned_indices[k]), ref) || error(
+        readcoords(v, idx) = v === missing ? missing : [_atposition(v, i) for i in idx]
+        ref = readcoords(protovals, first(aligned_indices))
+        for (k, leaf) in enumerate(leaves)
+            k == 1 && continue
+            labels = TreeArrays.meta(TreeArrays.dims(leaf)[aligned_pos]).values
+            _poolcoordsagree(readcoords(labels, aligned_indices[k]), ref) || error(
                 "TreeActualArray ragged alignment: aligned axis `:$dims` reads different coordinates " *
                 "per leaf under align=$align (leaf $k disagrees with leaf 1) -- no shared labels exist " *
                 "for the aligned positions")
         end
-        align === :thin_min ? ref : protovals[1:target]
+        align === :thin_min ? ref : protovals[begin:begin + target - 1]
     end
 
     outer_pos = aligned_pos + 1

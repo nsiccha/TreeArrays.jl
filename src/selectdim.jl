@@ -58,6 +58,12 @@ _positionalindex(sel, ::Int) = error(
 _subsetcoords(vals::Tuple, coordvec, idx) = Tuple(coordvec[idx])
 _subsetcoords(vals, coordvec, idx)        = coordvec[idx]
 
+# Selectors count from one, independently of the origins of the labels,
+# the mask and the backing axis. Only the backing view uses native indices.
+_positional(v::AbstractVector) = firstindex(v) == 1 ? v : collect(v)
+_positional(v) = v
+_backingindices(ax, idx) = first(ax) == 1 ? idx : (first(ax):last(ax))[idx]
+
 # `Pair` form (matches TreeArrays' pervasive `name => value` idiom: `TreeData(x, :p => coords)`,
 # `quantile(X, :band => (...))`) and a 3-arg form mirroring `Base.selectdim(A, d, i)` with a NAME
 # in place of the dimension number. Extends `Base.selectdim` (a method addition -- no export, no
@@ -69,8 +75,9 @@ _subsetcoords(vals, coordvec, idx)        = coordvec[idx]
 Select an array axis on the current node using a view of its backing. A regular
 expression keeps matching coordinate strings; a predicate keeps coordinates
 for which it returns true. A boolean vector selects by mask, and an integer
-vector selects positions, possibly reordered or repeated. Positional selectors
-also work on unlabelled axes. A bare string selector is ambiguous and rejected.
+vector selects one-based positions, possibly reordered or repeated. Position
+one selects the first entry even on a shifted axis. Positional selectors also
+work on unlabelled axes. A bare string selector is ambiguous and rejected.
 
 The selected labels are retained. This applies to dense leaves and ragged
 outer axes, not record axes or dimensions inside ragged children. Select a
@@ -88,15 +95,17 @@ function _selectdim(X::TreeArray, nm::Symbol, sel)
     pos     = findfirst(i -> name(alldims[i]) === nm && _isaxis(alldims[i]), 1:n_ax)
     isnothing(pos) && _noselectaxis(X, nm)
     vals = meta(alldims[pos]).values
+    sel = _positional(sel)
     if vals isa Union{Tuple,AbstractArray,AbstractRange}          # labelled axis
-        coordvec = vals isa Tuple ? collect(vals) : vals
+        coordvec = vals isa Tuple ? collect(vals) : _positional(vals)
         idx      = _selectindex(sel, coordvec)
         newdim   = TreeDim(nm, _subsetcoords(vals, coordvec, idx))
     else                                                          # unlabelled axis (values === missing)
         idx      = _positionalindex(sel, size(parent(X), pos))
         newdim   = TreeDim(nm)                                    # stays unlabelled, just shorter
     end
-    newparent = view(parent(X), ntuple(i -> i == pos ? idx : Colon(), n_ax)...)   # NO data copy
+    native = _backingindices(axes(parent(X), pos), idx)
+    newparent = view(parent(X), ntuple(i -> i == pos ? native : Colon(), n_ax)...)
     newdims   = ntuple(i -> i == pos ? newdim : alldims[i], length(alldims))
     TreeData(newparent, merge(meta(X), (;dims = newdims)))
 end
