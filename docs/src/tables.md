@@ -36,13 +36,15 @@ view = TreeActualArray(record)
 
 Changing a backing value is visible through the view. Keep the tree's shape, coordinates, and element types fixed while a view exists.
 
+The view checks that fields agree on dimension names, order and coordinates, including in nested records. Reorder conflicting fields explicitly before combining them. Dense and record views count positions from one even when the underlying arrays have shifted indices.
+
 ```@example interoperability
 before = view[1, 1]
 parent(record.a)[1] = 9.0
 (; before, after=view[1, 1])
 ```
 
-For array-backed ragged leaves, the constructor requires an alignment dimension and policy. `:truncate_min` selects each leaf's first positions up to the shortest length; `:thin_min` selects evenly spread positions; `:error_equal` requires equal lengths. Labels at the selected positions must agree across leaves. These policies select observations rather than interpolating them.
+For array-backed ragged leaves, the constructor requires an alignment dimension and policy. `:truncate_min` selects each leaf's first positions up to the shortest length. `:thin_min` selects evenly spread positions. When the shortest chain has one draw, thinning keeps the first draw of each chain. `:error_equal` requires equal lengths. Empty chains are rejected. Labels at the selected positions must agree across leaves.
 
 ```@example interoperability
 chains = TreeData([TreeData([1.0, 2.0, 3.0], :draw),

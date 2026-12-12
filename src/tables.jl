@@ -83,7 +83,7 @@ _dimkind(::Type{T}) where {N,M,T<:TreeDim{N,M}} = _isaxis(T) ? :axis : (fieldtyp
 
 _dimvalue(d::TreeDim, i::Int) = _dimvalue(meta(d).values, i)
 _dimvalue(::Missing, i::Int) = i
-_dimvalue(v::Union{Tuple,AbstractArray,AbstractRange}, i::Int) = v[i]
+_dimvalue(v::Union{Tuple,AbstractArray,AbstractRange}, i::Int) = _atposition(v, i)
 
 _fixedtype(::Type{T}) where {N,M,T<:TreeDim{N,M}} = fieldtype(M, :values)
 
@@ -480,7 +480,7 @@ _arity(p::RaggedPlan{K}) where K = K + _arity(first(p.plans))
 _decodeplan(p::DensePlan, i::Int) = Tuple(CartesianIndices(p.dims)[i])
 function _decodeplan(p::RaggedPlan, i::Int)
     k = searchsortedlast(p.offsets, i - 1)          # which sibling owns row i
-    @inbounds (Tuple(CartesianIndices(p.csize)[k])..., _decodeplan(p.plans[k], i - p.offsets[k])...)
+    @inbounds (Tuple(CartesianIndices(p.csize)[k])..., _decodeplan(_atposition(p.plans, k), i - p.offsets[k])...)
 end
 
 # structural equality -- used where sibling/field row spaces must coincide
@@ -643,12 +643,12 @@ _valueat(X::TreeData, idx::Tuple, fieldpath::Tuple{Vararg{Symbol}}=()) = _valuea
 
 function _valueat_node(p::AbstractArray{<:TreeData}, idx::Tuple, fieldpath::Tuple)
     v = _naxval(typeof(p))
-    _valueat(p[CartesianIndex(_taken(idx, v))], _dropn(idx, v), fieldpath)
+    _valueat(_atposition(p, _taken(idx, v)), _dropn(idx, v), fieldpath)
 end
 function _valueat_node(p::Tuple{Vararg{TreeData}}, idx::Tuple, fieldpath::Tuple)
     _valueat(p[idx[1]], _dropn(idx, Val(1)), fieldpath)
 end
-_valueat_node(p::AbstractArray, idx::Tuple, fieldpath::Tuple) = p[CartesianIndex(_taken(idx, _naxval(typeof(p))))]
+_valueat_node(p::AbstractArray, idx::Tuple, fieldpath::Tuple) = _atposition(p, _taken(idx, _naxval(typeof(p))))
 _valueat_node(p::Tuple, idx::Tuple, fieldpath::Tuple) = p[idx[1]]
 function _valueat_node(p::NamedTuple, idx::Tuple, fieldpath::Tuple)
     _valueat_field(p[fieldpath[1]], idx, Base.tail(fieldpath))   # fieldpath-driven field pick -- idx untouched
@@ -681,7 +681,7 @@ _walkto(X::TreeData, idx::Tuple, fieldpath::Tuple, ::Val{S}) where S = _walkto_n
 
 function _walkto_node(p::AbstractArray{<:TreeData}, idx::Tuple, fieldpath::Tuple, ::Val{S}) where S
     v = _naxval(typeof(p))
-    _walkto(p[CartesianIndex(_taken(idx, v))], _dropn(idx, v), fieldpath, Val(S - _nax(typeof(p))))
+    _walkto(_atposition(p, _taken(idx, v)), _dropn(idx, v), fieldpath, Val(S - _nax(typeof(p))))
 end
 _walkto_node(p::Tuple{Vararg{TreeData}}, idx::Tuple, fieldpath::Tuple, ::Val{S}) where S =
     _walkto(p[idx[1]], _dropn(idx, Val(1)), fieldpath, Val(S - 1))
@@ -898,23 +898,22 @@ _fieldplan(v) = PlanNode(DensePlan(()), true, nothing)
 #      (a raw `observed` tree beside a reduction). Plain scalar fields carry nothing to
 #      compare, so a record of scalars -- every reduction's per-slice leaf -- costs
 #      nothing here.
-function _checkfieldcoords(p::NamedTuple)
+# Numeric views share this check, with the full dimensions of each promoted
+# nested record. Tables keep nested field names as separate column prefixes.
+function _checkfieldcoords(p::NamedTuple, fielddims=dims, source="TreeArrays Tables adapter")
     rep = first(values(p))
-    all(map(v -> _coordsame(v, rep), values(p))) && return nothing
-    k = findfirst(v -> !_coordsame(v, rep), values(p))
+    all(map(v -> _coordsame(v, rep, fielddims), values(p))) && return nothing
+    k = findfirst(v -> !_coordsame(v, rep, fielddims), values(p))
     bad = keys(p)[k]
-    d = _coorddiff(values(p)[k], rep)
+    d = _coorddiff(fielddims(values(p)[k]), fielddims(rep))
     what = d === nothing ? "their coordinates" : "dim `:$d`'s coordinates"
-    error("TreeArrays Tables adapter: record field `:$bad` disagrees with field `:$(first(keys(p)))` on " *
-          "$what -- a record's fields lay out side by side over ONE shared row space, and its " *
-          "coordinate columns are read from the first field, so every field must carry the same " *
-          "labels in the same order. Build the fields' trees with identical labels, or melt each " *
-          "field on its own (one `TreeTable` per field).")
+    error("$source: record field `:$bad` disagrees with field `:$(first(keys(p)))` on " *
+          "$what. Align all fields to the same labels in the same order, or use each field separately.")
 end
 
-_coordsame(a::TreeData, b::TreeData) =
-    _sigmatch(_livesig(TreeArrays.dims(a)...), _livesig(TreeArrays.dims(b)...)) && _childcoordsame(parent(a), parent(b))
-_coordsame(a, b) = true   # a plain scalar field: no coordinates (the shape check already ran)
+_coordsame(a::TreeData, b::TreeData, fielddims=dims) =
+    _coorddiff(fielddims(a), fielddims(b)) === nothing && _childcoordsame(parent(a), parent(b))
+_coordsame(a, b, fielddims=dims) = true   # a plain scalar field: no coordinates (the shape check already ran)
 
 _livesig() = ()
 _livesig(d::TreeDim, rest::TreeDim...) = _dimkind(d) === :ghost ? _livesig(rest...) :
@@ -931,17 +930,16 @@ end
 _childcoordsame(p::TreeData, q::TreeData) = _coordsame(p, q)   # bookkeeping wrappers
 _childcoordsame(p, q) = true   # plain leaves, nested records (each nested field melts its own prefixed columns), or fields diverging in kind here
 
-# The first live dim whose coordinates differ, for the refusal message only.
-function _coorddiff(a, b)
-    (a isa TreeData && b isa TreeData) || return nothing
-    sa, sb = _livesig(TreeArrays.dims(a)...), _livesig(TreeArrays.dims(b)...)
-    for x in sa
-        y = findfirst(s -> first(s) === first(x), sb)
-        (y === nothing || !_sigmatch(last(x), last(sb[y]))) && return first(x)
+# Compare in order so swapping two axes with equal lengths names the offending
+# dimension too. Identical label sequences can use different container types.
+function _coorddiff(a::Tuple, b::Tuple)
+    sa, sb = _livesig(a...), _livesig(b...)
+    _sigmatch(sa, sb) && return nothing
+    for ((na, (ka, va)), (nb, (kb, vb))) in zip(sa, sb)
+        na === nb && ka === kb && _poolcoordsagree(va, vb) || return na
     end
-    for y in sb
-        any(x -> first(x) === first(y), sa) || return first(y)
-    end
+    length(sa) > length(sb) && return first(sa[length(sb) + 1])
+    length(sb) > length(sa) && return first(sb[length(sa) + 1])
     nothing
 end
 
@@ -1238,11 +1236,11 @@ end
 
 function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::AbstractArray{<:TreeData}, offset, pn, walk::Bool, fieldpath, wfp)
     k = _repidx(length(p), pn.plan)   # one index serves every field -- fields are `_planequal`, so this level's offsets are identical across them
-    _buildwide(ctx, map(v -> parent(v)[k], fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
+    _buildwide(ctx, map(v -> _atposition(parent(v), k), fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
 end
 function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Tuple{Vararg{TreeData}}, offset, pn, walk::Bool, fieldpath, wfp)
     k = _repidx(length(p), pn.plan)   # one index serves every field -- fields are `_planequal`, so this level's offsets are identical across them
-    _buildwide(ctx, map(v -> parent(v)[k], fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
+    _buildwide(ctx, map(v -> _atposition(parent(v), k), fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
 end
 _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Union{AbstractArray,Tuple}, offset, pn, walk::Bool, fieldpath, wfp) =
     _anytreeelt(fields) ? _buildmixedleaf(ctx, fields, offset, pn, walk, fieldpath) :
@@ -1255,7 +1253,7 @@ _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Union{AbstractArray,Tuple}
 _anytreeelt(fields::NamedTuple) = any(map(v -> eltype(parent(v)) <: TreeData, values(fields)))
 function _buildmixedleaf(ctx::BuildCtx, fields::NamedTuple, offset, pn, walk::Bool, fieldpath)
     k = _repidx(length(parent(first(values(fields)))), pn.plan)
-    els = map(v -> parent(v)[k], fields)
+    els = map(v -> _atposition(parent(v), k), fields)
     tel = els[findfirst(x -> x isa TreeData, values(els))]
     _buildfanout(ctx, els, offset, _plan(tel), walk || !pn.shared, fieldpath)
 end
@@ -1317,11 +1315,11 @@ function _repidx(n::Int, plan::RaggedPlan)
     1
 end
 function _buildchild(ctx::BuildCtx, p::AbstractArray{<:TreeData}, offset, pn, walk::Bool, fieldpath)
-    c = p[_repidx(length(p), pn.plan)]
+    c = _atposition(p, _repidx(length(p), pn.plan))
     _buildnode(ctx, c, parent(c), offset, pn.child, walk || !pn.shared, fieldpath)
 end
 function _buildchild(ctx::BuildCtx, p::Tuple{Vararg{TreeData}}, offset, pn, walk::Bool, fieldpath)
-    c = p[_repidx(length(p), pn.plan)]
+    c = _atposition(p, _repidx(length(p), pn.plan))
     _buildnode(ctx, c, parent(c), offset, pn.child, walk || !pn.shared, fieldpath)
 end
 _buildchild(ctx::BuildCtx, p::AbstractArray, offset, pn, walk::Bool, fieldpath) = ((:value,), (ValueColumn{eltype(p)}(ctx.root, ctx.plan, ctx.n, fieldpath),))

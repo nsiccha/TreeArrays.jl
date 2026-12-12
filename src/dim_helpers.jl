@@ -17,6 +17,15 @@ _isaxis(::Type) = false
 _dimnames(d::Symbol) = (d,)
 _dimnames(dims) = Tuple(dims)
 
+# Numeric views, table rows and gathers describe positions starting at one.
+# Translate only at the read, since even matching labels can have distinct
+# backing origins in different fields.
+@inline _atposition(xs, i::Int) = xs[firstindex(xs) + (i - 1)]
+@inline _atposition(xs::AbstractArray, I::NTuple{N,Int}) where N =
+    xs[ntuple(d -> firstindex(xs, d) + (I[d] - 1), Val(N))...]
+_atposition(xs::Tuple, I::Tuple{Int}) = xs[I[1]]
+_atposition(xs, I::CartesianIndex) = _atposition(xs, Tuple(I))
+
 # ===================== `coords` -- read an axis's coordinates =====================
 # The public accessor for what an axis is LABELLED with. Without it a consumer holding a tree
 # had no way to ask: a `TreeDim`'s only field is `meta` (so `d.values` is a plain `getfield`

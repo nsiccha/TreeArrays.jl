@@ -13,6 +13,21 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.9
+
+- `TreeActualArray` rejects record fields whose live coordinates disagree,
+  including reordered labels and nested fields. Align fields before viewing
+  them together. Field-wise reductions retain the named field axis.
+- A reduction now reports a field missing any requested dimension, even
+  when the field carries other requested dimensions.
+- Ragged reductions match labels without rounding mixed numeric coordinates.
+  Union and intersection track only contributing positions, including when
+  reducing several outer axes together.
+- Reductions preserve shifted axes. Numeric views and `selectdim` pair
+  one-based positions with the corresponding backing indices.
+- Thinning chains to a single draw with `align=:thin_min` keeps each
+  chain's first draw.
+
 ## 0.2.8
 
 - Reductions now reject a record's field axis in `dims` and name it in the error.

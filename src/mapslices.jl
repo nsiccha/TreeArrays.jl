@@ -257,7 +257,11 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
     _conformable(els, proto) || return _alignedgather(f, els, proto, threads, align)
     ps = map(parent, els)
     # every inner position is an independent gathered slice: threadable like `_reduceouter`'s map
-    vals = _tmap((fk, i) -> _leafreduce(fk, map(P -> P[i], ps), threads, align), f, CartesianIndices(p), length(p) * length(ps), threads)
+    inds = CartesianIndices(p)
+    vals = _tmap(f, inds, length(p) * length(ps), threads) do fk, i
+        pos = _ordinal(inds, i)
+        _leafreduce(fk, map(P -> _atposition(P, pos), ps), threads, align)
+    end
     TreeData(_refuserecords(vals), meta(proto))
 end
 _leafreduce(f, sl::AbstractArray, threads::Bool, align) = f(sl)
@@ -281,8 +285,8 @@ function _assertgatherlayout(els, proto)
     nothing
 end
 
-# The gather above indexes EVERY leaf with `CartesianIndices` of the FIRST leaf's parent and
-# labels the result with the FIRST leaf's axes. So it is only meaningful when every leaf has the
+# The gather above keeps the first leaf's axes, matching positions even if other leaves
+# use a different index origin. So it is only meaningful when every leaf has the
 # same SIZE (else it reads the wrong cells out of the longer leaves and drops their tails) AND the
 # same LABELS on every axis (else position k pools different labels -- subject 1's t = 1.0 with
 # subject 2's t = 1.5 -- under leaf 1's label: a plausible-looking wrong answer with no error).
@@ -290,8 +294,6 @@ end
 # with the same agreement rule the pooled straddle already uses (`_poolcoordsagree`).
 _gathersize(p::AbstractArray) = size(p)
 _gathersize(p::Tuple) = (length(p),)
-_gatherat(p, i) = p[i]
-_gatherat(p::Tuple, i::CartesianIndex{1}) = p[i[1]]
 function _conformable(els, proto)
     p1 = parent(proto)
     d1 = TreeArrays.dims(proto)
@@ -356,22 +358,16 @@ function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
     end
     plan = ntuple(a -> _alignaxis(map(el -> TreeArrays.dims(el)[a], els),
                                   map(el -> _gathersize(parent(el))[a], els), align), nd)
-    maps = map(x -> x[2], plan)
+    contributors = _contributors(plan, length(els), align)
     ps   = map(parent, els)
     T    = mapreduce(eltype, promote_type, ps)
-    inds = CartesianIndices(map(x -> x[3], plan))
+    inds = _alignedindices(plan, axes(p1))
     multi = ndims(els) > 1   # several reduced outer axes: a subset of leaves is no longer a grid
-    vals = _tmap(f, inds, length(inds) * length(ps), threads) do fk, I
-        js = Int[]
-        vs = T[]
-        for j in eachindex(ps)
-            loc = _localidx(maps, j, I)
-            loc === nothing && continue
-            push!(js, j)
-            push!(vs, _gatherat(ps[j], loc))
-        end
-        isempty(js) && _noleafat(map(first, plan), I, align)
-        _leafreduce(_coordsubset(fk, js, multi), vs, threads, align)
+    vals = _tmap(f, inds, sum(length, ps), threads) do fk, i
+        I = _ordinal(inds, i)
+        rows = _atlabel(contributors, I)
+        vs = T[_atposition(ps[j], _localidx(loc, I)) for (j, loc) in rows]
+        _leafreduce(_coordsubset(fk, rows, multi), vs, threads, align)
     end
     d1 = TreeArrays.dims(proto)
     TreeData(_refuserecords(vals), merge(meta(proto), (; dims = (map(first, plan)..., d1[nd+1:end]...))))
@@ -380,13 +376,13 @@ end
 # A `coords=true` kernel reducing the outer axis was bound to that axis's labels (`_bindcoords`).
 # Under `align=` only some leaves contribute at an output position, so the kernel must see THEIR
 # labels, in the same order as the values it receives -- never the full axis.
-_coordsubset(f, js, multi::Bool) = f
-function _coordsubset(g::_WithCoords, js, multi::Bool)
+_coordsubset(f, rows, multi::Bool) = f
+function _coordsubset(g::_WithCoords, rows, multi::Bool)
     multi && throw(ArgumentError(
         "cannot hand a kernel axis coordinates (`coords=true`) while aligning a ragged tree reduced " *
         "over several outer axes at once: the leaves that carry a label no longer form a grid. " *
         "Reduce one outer axis at a time."))
-    _WithCoords(g.f, g.coords[js])
+    _WithCoords(g.f, [_atposition(g.coords, j) for (j, _) in rows])
 end
 
 # ===================== `dims=` is foundALL, not foundany (decision 1iy1r57) =====================
@@ -481,8 +477,10 @@ Apply `f` to each slice along the named dimensions and return a [`TreeData`](@re
 (to collapse the dimensions) or a tree (to introduce an output axis or record).
 Wrap a named-tuple result with `TreeData(name => result)`. Reduced dimensions
 remain in metadata but no longer contribute array axes.
-Reductions act on each record field independently. Naming the record's field
-axis in `dims` raises an `ArgumentError`, even alongside a reducible dimension.
+Reductions act on each record field independently. Each field must carry all
+requested dimensions, including any already reduced to metadata. Naming the
+record's field axis in `dims` raises an `ArgumentError`, even alongside a
+reducible dimension.
 
 For one labelled dimension, `coords=true` passes its coordinate vector as a
 second argument to `f`. An unlabelled dimension cannot supply coordinates.
@@ -505,19 +503,28 @@ Base.@constprop :aggressive function Base.mapslices(f, X::TreeArray; dims, coord
     _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
 end
 function _mapslices(f, X::TreeArray, valwant::Val{want}, threads::Bool, align) where want
+    _checkcoverage(TreeArrays.dims(X), want)
     r = _reduceouter(f, X, valwant, threads, align)
     isnothing(r) || return r
-    alldims = TreeArrays.dims(X)
-    # The name exists SOMEWHERE (the public entry proved it) but not on this branch. There is no
-    # value to return that is not either a lie or a sentinel, and the sentinel is what 1iy1r57
-    # retires: the Tables adapter already declares a heterogeneous-dims shape a non-goal, so a
-    # `missing` here could only ever travel to a melt that refuses it. Say so at the source.
-    any(nm -> nm in map(name, alldims), want) || error(
-        "TreeArrays: cannot reduce dims=$(want) on this branch -- it carries $(map(name, alldims)) " *
-        "and none of the requested dims, though they exist elsewhere in the tree. A dim present on " *
-        "some branches and absent on others is a heterogeneous-dims shape, which the Tables adapter " *
-        "already refuses; reduce a dim the whole branch carries, or split the tree.")
-    TreeData(parent(X), (;dims = map(d -> name(d) in want ? sliced(d) : d, alldims)))
+    _reslice(X, want)
+end
+
+# Existence in the whole tree does not imply coverage of a branch. Check
+# before invoking the kernel, even if a different requested axis is live.
+function _checkcoverage(ds, want)
+    have = map(name, ds)
+    all(in(have), want) || _missingdims(nothing, want, filter(!in(have), want))
+end
+@noinline function _missingdims(field, want, absent)
+    whereat = field === nothing ? "this branch" : "record field `:$field`"
+    throw(ArgumentError("TreeArrays: cannot reduce dims=$want on $whereat. " *
+        "Missing $(absent) in a heterogeneous-dims shape. Reduce dimensions shared by " *
+        "all fields or reduce the fields separately."))
+end
+_reslice(X, want) = TreeData(parent(X), map(d -> name(d) in want ? sliced(d) : d, dims(X))...)
+function _mapslices(f, X::TreeData{<:Number}, ::Val{want}, threads::Bool, align) where want
+    _checkcoverage(dims(X), want)
+    _reslice(X, want)
 end
 
 # Partition a TreeNamedTuple's dims into (inner, ghosts) at compile time: `rec` (the field-
@@ -547,9 +554,17 @@ end
     :(($(keep...),))
 end
 
-# `_firstsample` (find the first non-`missing` field) is GONE with 1iy1r57: a field that lacks
-# the dim now throws in `_mapslices(::TreeArray)` rather than yielding `missing`, so no field of
-# `newfields` can be `missing` and every field is a valid sample.
+# A prior reduction can leave its metadata on the container alone. Only
+# remove a requested name if it is already accounted for there and absent
+# below. Never skip a live axis on the strength of another field's metadata.
+function _fieldwant(child, field, ghosts, valwant::Val{want}) where want
+    absent, _ = _absentdims(child, valwant)
+    isempty(absent) && return valwant
+    missing = filter(!in(map(name, ghosts)), absent)
+    isempty(missing) || _missingdims(field, want, missing)
+    Val(filter(!in(absent), want))
+end
+
 Base.@constprop :aggressive function Base.mapslices(f, X::TreeNamedTuple; dims, coords::Bool=false, threads::Bool=false, align=nothing)
     valwant = Val(_dimnames(dims))
     _checkalign(align)
@@ -562,11 +577,16 @@ function _mapslices(f, X::TreeNamedTuple, valwant::Val{want}, threads::Bool, ali
         "TreeArrays: cannot reduce record field axis $(repr(name(rec))) in dims=$want. " *
         "Choose dimensions within the fields to reduce each field independently."))
     inner, ghosts = _splitrecord(TreeArrays.dims(X), Val(name(rec)))   # rec enumerates the fields, not an inner axis
-    newfields = map(v -> _mapslices(f, _aschild(v, inner), valwant, threads, align), parent(X))   # `_mapslices`: children never re-assert
+    fields = map(keys(parent(X)), values(parent(X))) do field, v
+        child = _aschild(v, inner)
+        wanted = _fieldwant(child, field, ghosts, valwant)
+        wanted === Val(()) ? child : _mapslices(f, child, wanted, threads, align)
+    end
+    newfields = NamedTuple{keys(parent(X))}(fields)
     sample = first(newfields)
     have   = map(name, TreeArrays.dims(sample))
     extra  = _exclude(ghosts, Val(have))
-    TreeData(newfields, (;dims = (TreeArrays.dims(sample)..., extra...), outer_dim = rec))
+    TreeData(newfields, (;dims = (TreeArrays.dims(sample)..., extra..., rec), outer_dim = rec))
 end
 
 Base.@constprop :aggressive function Base.mapslices(f, X::TreeRaggedArray; dims, coords::Bool=false, threads::Bool=false, align=nothing)
@@ -579,7 +599,20 @@ function _mapslices(f, X::TreeRaggedArray, valwant::Val{want}, threads::Bool, al
     _isstraddle(X, valwant) && return _pooledstraddle(f, X, valwant, threads, align)   # outer axis + named leaf-inner dims: pool
     r = _reduceouter(f, X, valwant, threads, align)
     isnothing(r) || return r
-    TreeData(map(el -> _mapslices(f, el, valwant, threads, align), parent(X)), meta(X))   # `_mapslices`: children never re-assert
+    # Metadata from an earlier reduction can live above the child axes.
+    innerwant = Val(filter(!in(map(name, dims(X))), want))
+    innerwant === Val(()) && return X
+    TreeData(_mapchildren(f, parent(X), innerwant, threads, align), meta(X))
+end
+
+function _mapchildren(f::F, xs, wanted::Val, threads, align) where F
+    # No first child to establish the output schema. Infer the child call
+    # directly: nested map inference can otherwise widen an empty branch to Any.
+    if isempty(xs)
+        T = Base.promote_op(_mapslices, F, eltype(xs), typeof(wanted), Bool, typeof(align))
+        return similar(xs, T)
+    end
+    map(el -> _mapslices(f, el, wanted, threads, align), xs)
 end
 
 # A TreeTuple is the POSITIONAL twin of TreeRaggedArray: a `map(f, ::TreeDim)` container (sweeps.jl)
@@ -657,6 +690,7 @@ function _pooledstraddle(f, X::TreeRaggedArray, ::Val{want}, threads::Bool, alig
     keepaxes, keptdims, trailing, _ = _splitdims(TreeArrays.dims(proto), Val(ndims(p)), Val(want))
     # same structure; kept axes match in length + coords -- or, under `align=`, may differ (realigned below)
     needalign = _assertpoolable(els, proto, keepaxes, keptdims, want, align)
+    _checkcoverage((alldims..., dims(proto)...), want)
     ps     = map(parent, els)                             # the leaves' own backing arrays -- never stacked
     ghosts = (trailing..., map(sliced, outer)..., alldims[n_outer+1:end]...)   # reduced inner + outer, sliced
     T      = mapreduce(eltype, promote_type, ps)         # the pooled bag's eltype (what `vcat` would give)
@@ -672,7 +706,9 @@ function _pooledstraddle(f, X::TreeRaggedArray, ::Val{want}, threads::Bool, alig
         sls  = map(Base.Fix2(_eachslice, Val(keepaxes)), ps)
         inds = CartesianIndices(first(sls))
         outs = _tmap(_PoolKernel(f, bag), inds, baglen * length(inds), threads) do pk, i
-            _leafreduce(pk.f, _poolinput(pk.f, _fillbag!(pk.bag, (vec(sl[i]) for sl in sls))), threads, align)
+            pos = _ordinal(inds, i)
+            contribs = (vec(_atposition(sl, pos)) for sl in sls)
+            _leafreduce(pk.f, _poolinput(pk.f, _fillbag!(pk.bag, contribs)), threads, align)
         end
         _assemble(outs, keptdims, ghosts)
     end
@@ -777,59 +813,96 @@ _checkalign(a) = _badalign(a)
 _badalign(a) = throw(ArgumentError("align=" * repr(a) * " is not an alignment policy: " * _ALIGNHINT *
     ", or leave `align` unset to refuse leaves whose kept axes differ."))
 
-# One kept axis across the leaves -> (output dim, per-leaf position maps or `nothing`, output length).
+# One kept axis -> (output dim, per-leaf output => local positions or `nothing`, output length).
 # `nothing` = every leaf already agrees (same length + labels): the identity, leaf 1's dim kept as is.
 function _alignaxis(ds, ns, align::Symbol)
     d1 = first(ds)
     nm = name(d1)
     all(==(first(ns)), ns) && all(d -> _poolcoordsagree(meta(d).values, meta(d1).values), ds) &&
         return (d1, nothing, first(ns))
-    for (j, d) in enumerate(ds)
+    for (j, (d, n)) in enumerate(zip(ds, ns))
         meta(d).values === missing && throw(ArgumentError(
             "cannot align the `:" * string(nm) * "` axis across leaves (align=:" * string(align) * "): leaf " *
             string(j) * "'s `:" * string(nm) * "` is unlabelled, and `align` matches positions by their LABELS, " *
             "never by position. Give the axis coordinates, e.g. `:" * string(nm) * " => 1:n`."))
+        length(d) == n || throw(DimensionMismatch(
+            "cannot align leaf $j's `:$nm` axis of length $n with $(length(d)) labels."))
     end
-    labels, maps = _alignlabels(map(d -> collect(meta(d).values), ds), align, nm)
+    labels, maps = _alignlabels(map(coords, ds), align, nm)
     (TreeDim(nm, labels), maps, length(labels))
 end
 
-function _alignlabels(ls::AbstractVector, align::Symbol, nm::Symbol)
+function _alignlabels(ls::AbstractArray, align::Symbol, nm::Symbol)
+    # A common supertype keeps each original key. Numeric promotion (e.g. by vcat)
+    # can round a distinct integer to an existing Float32 label before matching.
+    T = mapreduce(eltype, typejoin, ls)
+    out = T[]
+    counts = Dict{T,Int}()
     for (j, l) in enumerate(ls)
         allunique(l) || throw(ArgumentError(
             "cannot align the `:" * string(nm) * "` axis across leaves (align=:" * string(align) * "): leaf " *
             string(j) * " repeats a `:" * string(nm) * "` label, so a label does not name one position. " *
             "Make the labels unique."))
+        for x in l
+            n = get(counts, x, 0)
+            n == 0 && push!(out, x)
+            counts[x] = n + 1
+        end
     end
-    every = reduce(vcat, ls)
-    order = all(l -> eltype(l) <: Real && issorted(l), ls) ? sort!(unique(every)) : unique(every)
-    out = align === :union ? order : _intersectlabels(order, ls)
+    align === :intersect && filter!(x -> counts[x] == length(ls), out)
     isempty(out) && throw(ArgumentError(
         "cannot align the `:" * string(nm) * "` axis across leaves with align=:intersect: the leaves share " *
         "no `:" * string(nm) * "` label. Use `align = :union`, or split the tree."))
+    all(l -> all(x -> x isa Real, l) && issorted(l), ls) && sort!(out)
+    positions = Dict{T,Int}(x => i for (i, x) in enumerate(out))
     maps = map(ls) do l
-        pos = Dict(zip(l, eachindex(l)))
-        Int[get(pos, x, 0) for x in out]
+        [positions[x] => i for (i, x) in enumerate(l) if haskey(positions, x)]
     end
     out, maps
 end
-_intersectlabels(order, ls) = (sets = map(Set, ls); filter(x -> all(s -> x in s, sets), order))
 
-# Leaf j's position for output position I (one entry per kept axis), or `nothing` if leaf j lacks
-# one of the labels. An identity axis (`nothing` map) passes its index straight through.
-_localpos(::Nothing, j, i) = i
-_localpos(m::Vector{Vector{Int}}, j, i) = m[j][i]
-function _localidx(maps::Tuple, j, I::CartesianIndex)
-    t = map((m, i) -> _localpos(m, j, i), maps, Tuple(I))
-    any(iszero, t) ? nothing : CartesianIndex(t)
+# Only a newly aligned axis gets a new index range. Match all leaves by
+# position, including those whose backing starts at a different index.
+_alignedindices(plan, refaxes) = CartesianIndices(map(plan, refaxes) do (_, positions, n), ax
+    isnothing(positions) ? ax : Base.OneTo(n)
+end)
+_ordinal(inds, i) = i - first(inds) + oneunit(i)
+
+# Invert only label combinations actually present in each leaf, in leaf order.
+# Shared axes (often all draws and chains) take a single slot: output key 1,
+# local position 0 meaning "pass through the requested position".
+function _contributors(plan::NTuple{N,Any}, nleaves, align) where N
+    maps = map(x -> x[2], plan)
+    varying = map(!isnothing, maps)
+    entries = Dict{CartesianIndex{N},Vector{Pair{Int,CartesianIndex{N}}}}()
+    for j in 1:nleaves
+        axes = map(m -> isnothing(m) ? (1 => 0,) : m[j], maps)
+        for positions in Iterators.product(axes...)
+            key = CartesianIndex(map(first, positions))
+            loc = CartesianIndex(map(last, positions))
+            push!(get!(valtype(entries), entries, key), j => loc)
+        end
+    end
+    # Detect holes before allocating a potentially huge rectangular union.
+    # At most length(entries) + 1 lookups are needed to find the first hole.
+    if align === :union && count(varying) > 1
+        for key in CartesianIndices(map((v, p) -> v ? p[3] : 1, varying, plan))
+            haskey(entries, key) || _noleafat(map(first, plan), key, align)
+        end
+    end
+    (; varying, entries)
 end
+_atlabel(index, I) = index.entries[CartesianIndex(map((v, i) -> v ? i : 1, index.varying, Tuple(I)))]
+_localidx(loc, I) = CartesianIndex(map((p, i) -> iszero(p) ? i : p, Tuple(loc), Tuple(I)))
 
 # Reachable only when SEVERAL kept axes are aligned under :union: each axis's union is fine, but a
 # combination of labels may be carried by no leaf at all. There is no slice to reduce there.
 _noleafat(dims, I, align) = throw(ArgumentError(
     "cannot align with align=:" * string(align) * ": no leaf carries the label combination " *
-    string(map((d, i) -> name(d) => meta(d).values[i], dims, Tuple(I))) * " of the aligned axes " *
+    string(map((d, i) -> name(d) => _labelat(meta(d).values, i), dims, Tuple(I))) * " of the aligned axes " *
     string(map(name, dims)) * ". Use `align = :intersect`, or align one axis at a time."))
+_labelat(::Missing, i) = i
+_labelat(labels, i) = _atposition(labels, i)
 
 # The pooled straddle with realigned kept axes: per output label (combination), refill the bag from
 # the leaves that carry it -- the same streaming pool, just over a per-label subset of leaves.
@@ -837,21 +910,17 @@ function _alignedstraddle(f, els, ps, keepaxes, keptdims, ghosts, bag, threads::
     plan = map(keepaxes) do ax
         _alignaxis(map(el -> TreeArrays.dims(el)[ax], els), map(P -> size(P, ax), ps), align)
     end
-    maps = map(x -> x[2], plan)
+    contributors = _contributors(plan, length(els), align)
     sls  = map(Base.Fix2(_eachslice, Val(keepaxes)), ps)
-    inds = CartesianIndices(map(x -> x[3], plan))
-    outs = _tmap(_PoolKernel(f, bag), inds, length(bag) * length(inds), threads) do pk, I
+    inds = _alignedindices(plan, axes(first(sls)))
+    outs = _tmap(_PoolKernel(f, bag), inds, sum(length, ps), threads) do pk, i
+        I = _ordinal(inds, i)
         n = 0
-        any_ = false
-        for j in eachindex(sls)
-            loc = _localidx(maps, j, I)
-            loc === nothing && continue
-            any_ = true
-            v = vec(sls[j][loc])
+        for (j, loc) in _atlabel(contributors, I)
+            v = vec(_atposition(sls[j], _localidx(loc, I)))
             copyto!(pk.bag, n + 1, v)
             n += length(v)
         end
-        any_ || _noleafat(map(first, plan), I, align)
         _leafreduce(pk.f, _poolinput(pk.f, view(pk.bag, 1:n)), threads, align)
     end
     _assemble(outs, map(first, plan), ghosts)
@@ -862,7 +931,7 @@ end
 # different containers (a Tuple beside a Vector) still pool instead of falsely refusing.
 _poolcoordsagree(a, b) = _sigmatch(a, b) || _poolcoordsagree_content(a, b)
 _poolcoordsagree_content(a::Union{Tuple,AbstractArray,AbstractRange}, b::Union{Tuple,AbstractArray,AbstractRange}) =
-    collect(a) == collect(b)
+    length(a) == length(b) && all(((x, y),) -> isequal(x, y), zip(a, b))
 _poolcoordsagree_content(a, b) = false
 
 # wrap `outs` (the raw per-slice kernel outputs -- already TreeData/record/scalar pieces,

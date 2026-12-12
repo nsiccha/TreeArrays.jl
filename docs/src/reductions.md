@@ -20,6 +20,10 @@ Tables.rowtable(pooled)
 
 Pooling samples is different from reducing summaries in sequence. For example, a quantile of chain quantiles is generally not the pooled quantile. Supply every sample axis in the same `dims` argument when pooling is intended.
 
+Reductions preserve the field axis of a record. Each field must account for every requested dimension. If one field carries only `:draw` and another carries both `:draw` and `:chain`, requesting both raises an error naming the missing dimension. An already reduced dimension still counts as metadata.
+
+On a shifted backing array, a retained dimension keeps its original index range. Use `axes(X, :time)` to read the indices. Integer selectors in `selectdim` count positions from one, so `selectdim(X, :time => [1])` selects the first time and its label even if the first index is zero.
+
 | Operation | Result per slice |
 | --- | --- |
 | [`mean`](@ref), [`sum`](@ref) | Mean or sum |
