@@ -170,8 +170,11 @@ end
 
 # TreeNamedTuple (named fields) and TreeTuple (positional fields) are both "keyed, axis-
 # bearing" records and walk the identical gather-by-key / recurse / reassemble shape; only
-# how keys are read and how the container is rebuilt differs -- shared driver below, two
-# tiny per-container dispatch points instead of a bespoke tuple-only branch.
+# how keys are read and how the container is rebuilt differs. Record names are
+# part of the type. Carry each one into the inner map so a field with a
+# different element type does not widen the other fields' reductions.
+_fieldkeys(p::NamedTuple) = map(Val, keys(p))
+_fieldkeys(p::Tuple) = keys(p)
 _reassemble(::NamedTuple{ks}, fields) where ks = NamedTuple{ks}(fields)
 _reassemble(::Tuple, fields)                   = Tuple(fields)
 _leafmeta(proto::TreeNamedTuple) = (;dims = TreeArrays.dims(proto), outer_dim = outerdim(proto))
@@ -193,7 +196,7 @@ function _gatherfields(f, els, proto, threads::Bool, align)
     if proto isa TreeTuple && any(_isaxis, TreeArrays.dims(proto))
         _conformable(els, proto, align) || return _alignedgather(f, els, proto, threads, align)
     end
-    ks = keys(parent(proto))
+    ks = _fieldkeys(parent(proto))
     fields = map(k -> _leafreduce(f, map(el -> _fieldleaf(el, k), els), threads, align), ks)
     TreeData(_reassemble(parent(proto), fields), _recordmeta(proto, fields, align))
 end
@@ -205,7 +208,7 @@ end
 # failed (`quantile` threw `convert(Float64, ::Array)`). Raw scalars (a reduced record's fields)
 # stay raw: one scalar per leaf is already the slice the kernel wants.
 _fieldleaf(el, k) = parent(el)[k]
-_fieldleaf(el::TreeNamedTuple, k) = _wrapfield(parent(el)[k], el)
+_fieldleaf(el::TreeNamedTuple, ::Val{k}) where k = _wrapfield(parent(el)[k], el)
 _wrapfield(v, el) = v
 _wrapfield(v::AbstractArray{<:Number}, el) = _aschild(v, _innerdims(el))
 # The record's own dims are its prototype's -- unless `align=` re-labelled an inner axis in the

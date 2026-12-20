@@ -39,6 +39,19 @@
     @test map(parent, parent(r)) == [[14., 18., 22.], [18., 22., 26.]]
 end
 
+@testitem "record gathers infer each field independently" begin
+    function first_sum()
+        leaves = [TreeData(:stat => (a=Float32[i, i+1], b=Float64[i+2, i+3]), :t => (:a, :b))
+                  for i in 1:3]
+        sum(TreeData(leaves, :person); dims=:person)
+    end
+    r = @inferred first_sum()
+    @test parent(r.a) == Float32[6, 9]
+    @test parent(r.b) == [12., 15.]
+    @test eltype(parent(r.a)) === Float32
+    @test eltype(parent(r.b)) === Float64
+end
+
 @testitem "pooled straddle infers one result type" begin
     # Regression: the straddle test (`_isstraddle`) was a runtime Bool over dim names that are all
     # type parameters, so both of `_mapslices`'s paths stayed live and a pooled reduction inferred
