@@ -2,11 +2,11 @@
     xdim = TreeDim(:x, (1, 2))
     ydim = TreeDim(:y, (:a, :b, :c))
     fixed = TreeDim(:offset, 10)
-    dimnames(X) = map(d -> typeof(d).parameters[1], dims(X))
+    dimnames(X) = map(TreeArrays.name, dims(X))
     expected = [10 + x + 100 * y for x in 1:2, y in 1:3]
 
     for ds in ((fixed, xdim, ydim), (xdim, fixed, ydim), (xdim, ydim, fixed))
-        names = map(d -> typeof(d).parameters[1], ds)
+        names = map(TreeArrays.name, ds)
         cell(values) = begin
             c = NamedTuple{names}(values)
             c.offset + c.x + 100 * findfirst(==(c.y), coords(ydim))
