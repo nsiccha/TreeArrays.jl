@@ -335,13 +335,12 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
     # missing an axis, or carrying a pre-reduced ghost where the prototype has a live axis
     # (mixed provenance), would silently misalign positions. Fixed-dim VALUES are not
     # cross-checked (decision 4b3vcd's beta case, same as the pooled straddle).
-    refsig = map(d -> TreeArrays.name(d) => _dimkind(d), child_dims)
+    refsig = _dimlayout(first_leaf)
     lengths = Vector{Int}(undef, length(leaves))
     for (j, leaf) in enumerate(leaves)
         lengths[j] = size(parent(leaf), aligned_pos)
         j == 1 && continue
-        ok = ndims(parent(leaf)) == child_ndims &&
-            map(d -> TreeArrays.name(d) => _dimkind(d), TreeArrays.dims(leaf)) == refsig
+        ok = ndims(parent(leaf)) == child_ndims && _dimlayout(leaf) == refsig
         ok || error("TreeActualArray ragged alignment: leaf $j carries a different dim " *
                     "structure than leaf 1 -- align leaves that share one axis layout")
     end

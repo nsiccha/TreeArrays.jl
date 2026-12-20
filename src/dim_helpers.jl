@@ -17,6 +17,13 @@ _isaxis(::Type) = false
 _dimnames(d::Symbol) = (d,)
 _dimnames(dims) = Tuple(dims)
 
+# Shared by reductions, numeric views and table schemas. The type walk must
+# be defined before the generated dimension checks in mapslices.jl.
+_alldimsof(::Type{T}) where T<:TreeData = Tuple(fieldtype(fieldtype(T, :meta), :dims).parameters)
+_dimkind(d::TreeDim) = _isaxis(d) ? :axis : (meta(d).values === nothing ? :ghost : :fixed)
+_dimkind(::Type{T}) where {N,M,T<:TreeDim{N,M}} = _isaxis(T) ? :axis : (fieldtype(M, :values) === Nothing ? :ghost : :fixed)
+_dimlayout(x::TreeData) = map(d -> name(d) => _dimkind(d), dims(x))
+
 # Numeric views, table rows and gathers describe positions starting at one.
 # Translate only at the read, since even matching labels can have distinct
 # backing origins in different fields.

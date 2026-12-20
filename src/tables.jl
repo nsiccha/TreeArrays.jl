@@ -74,13 +74,6 @@
 
 using Tables
 
-# ---- dim classification: axis (real per-position coordinate) / ghost
-#      (dropped) / fixed (constant column) -- a 3-way refinement of `_isaxis`.
-#      Works identically on a TreeDim INSTANCE or its TYPE (both dispatch
-#      through `_isaxis`, which already supports both).
-_dimkind(d::TreeDim) = _isaxis(d) ? :axis : (meta(d).values === nothing ? :ghost : :fixed)
-_dimkind(::Type{T}) where {N,M,T<:TreeDim{N,M}} = _isaxis(T) ? :axis : (fieldtype(M, :values) === Nothing ? :ghost : :fixed)
-
 _dimvalue(d::TreeDim, i::Int) = _dimvalue(meta(d).values, i)
 _dimvalue(::Missing, i::Int) = i
 _dimvalue(v::Union{Tuple,AbstractArray,AbstractRange}, i::Int) = _atposition(v, i)
@@ -196,14 +189,11 @@ function _ownschema(::Type{T}, ::Type{P}, alldims) where {T<:TreeData,P}   # boo
     (Symbol[map(name, fixed)...], Type[map(_fixedtype, fixed)...])
 end
 
-_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:AbstractArray{<:TreeData}} = _schema(eltype(P))
-_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:AbstractArray} = ((:value,), (eltype(P),))
-# a Tuple-backed axis whose ELEMENTS are themselves TreeData (e.g. a chained
-# quantile whose levels container was a Tuple, not a Vector -- decision
-# xxmv6c) is the Tuple-backed analogue of TreeRaggedArray: recurse per
-# position, same as the array-of-TreeData case above.
-_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:Tuple{Vararg{TreeData}}} = _schema(eltype(P))
-_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:Tuple} = ((:value,), (eltype(P),))
+# Chained reductions can store children in tuples or arrays. Schema and
+# column construction must descend through both kinds of storage alike.
+const _TreeSeq = Union{AbstractArray{<:TreeData},Tuple{Vararg{TreeData}}}
+_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:_TreeSeq} = _schema(eltype(P))
+_childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:Union{AbstractArray,Tuple}} = ((:value,), (eltype(P),))
 _childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:NamedTuple} = _wideschema(P)
 _childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P<:TreeData} = _schema(P)   # bookkeeping wrapper -> recurse straight through
 function _childschema(::Type{T}, ::Type{P}) where {T<:TreeData,P}   # scalar leaf
@@ -230,7 +220,6 @@ end
 # 1vbt15w, relax).
 _prefixname(fname::Symbol, sub::Symbol) = sub === :value ? fname : Symbol(fname, :_, sub)
 
-_alldimsof(::Type{T}) where T<:TreeData = Tuple(fieldtype(fieldtype(T, :meta), :dims).parameters)
 _parentof(::Type{T}) where T<:TreeData = fieldtype(T, :parent)
 
 # ---- melt LAYOUT: the instance fallback for a tree whose TYPE cannot answer
@@ -385,14 +374,11 @@ function _wideschema_parent(::Type{Prep}, ::Type{F}, ftypes) where {Prep,F<:Tree
     (Tuple(vcat(collect(map(name, fixed)), collect(vnames))), Tuple(vcat(collect(map(_fixedtype, fixed)), collect(vtypes))))
 end
 
-_wideschemachild(::Type{Prep}, ftypes) where Prep<:AbstractArray{<:TreeData} =
-    _wideschema_dispatch(eltype(Prep), NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
-_wideschemachild(::Type{Prep}, ftypes) where Prep<:Tuple{Vararg{TreeData}} =
-    _wideschema_dispatch(eltype(Prep), NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
-_wideschemachild(::Type{Prep}, ftypes) where Prep<:AbstractArray =
-    _wideschemaleaf(NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
-_wideschemachild(::Type{Prep}, ftypes) where Prep<:Tuple =
-    _wideschemaleaf(NamedTuple{keys(ftypes)}(map(FT -> eltype(_parentof(FT)), values(ftypes))))
+_wideschemachild(::Type{P}, ftypes) where P<:_TreeSeq =
+    _wideschema_dispatch(eltype(P), _fieldelements(ftypes))
+_wideschemachild(::Type{P}, ftypes) where P<:Union{AbstractArray,Tuple} =
+    _wideschemaleaf(_fieldelements(ftypes))
+_fieldelements(ftypes) = map(FT -> eltype(_parentof(FT)), ftypes)
 
 # The REPRESENTATIVE (first) field's elements are plain values here, but another field's
 # may be TreeData: a record-valued reduction (`quantile(X, (q05 = …, …); dims)`, `hdi`)
@@ -919,7 +905,6 @@ _livesig() = ()
 _livesig(d::TreeDim, rest::TreeDim...) = _dimkind(d) === :ghost ? _livesig(rest...) :
     (name(d) => (_dimkind(d), meta(d).values), _livesig(rest...)...)
 
-const _TreeSeq = Union{AbstractArray{<:TreeData},Tuple{TreeData,Vararg{TreeData}}}
 function _childcoordsame(p::_TreeSeq, q::_TreeSeq)
     length(p) == length(q) || return false
     for (x, y) in zip(p, q)
@@ -991,10 +976,8 @@ _coordsig_node(X::TreeData, p) = ()                        # scalar leaf termina
 # compare -- a sibling that is empty already differs from a non-empty one in `_plan`'s
 # SIZE check (0 vs n), which routes the boundary to a `RaggedPlan` where the empty
 # sibling simply contributes zero rows.
-_coordsig_child(p::AbstractArray{<:TreeData}) = isempty(p) ? () : _coordsig(first(p))   # ONE representative path down
-_coordsig_child(p::Tuple{Vararg{TreeData}}) = isempty(p) ? () : _coordsig(first(p))
-_coordsig_child(p::AbstractArray) = ()   # plain array leaf -- no deeper TreeData child
-_coordsig_child(p::Tuple) = ()
+_coordsig_child(p::_TreeSeq) = isempty(p) ? () : _coordsig(first(p))
+_coordsig_child(p::Union{AbstractArray,Tuple}) = ()
 
 # ---- field signature: the SAME recursive shape as `_coordsig`, but
 #      collecting EVERY own dim (axis AND fixed AND ghost, tagged with its
@@ -1013,10 +996,8 @@ _fieldsig(x) = ()   # a non-TreeData record-field value (plain scalar) -- no coo
 
 _fieldsig_own(X::TreeData) = map(d -> name(d) => (_dimkind(d), meta(d).values), TreeArrays.dims(X))
 
-_fieldsig_child(p::AbstractArray{<:TreeData}) = isempty(p) ? () : _fieldsig(first(p))   # ONE representative path down (empty -> nothing to compare, see `_coordsig_child`)
-_fieldsig_child(p::Tuple{Vararg{TreeData}}) = isempty(p) ? () : _fieldsig(first(p))
-_fieldsig_child(p::AbstractArray) = ()   # plain array leaf -- no deeper TreeData child
-_fieldsig_child(p::Tuple) = ()
+_fieldsig_child(p::_TreeSeq) = isempty(p) ? () : _fieldsig(first(p))
+_fieldsig_child(p::Union{AbstractArray,Tuple}) = ()
 _fieldsig_child(p::NamedTuple) = _fieldsig(first(values(p)))
 _fieldsig_child(p::TreeData) = _fieldsig(p)   # bookkeeping wrapper -- recurse straight through
 _fieldsig_child(p) = ()                        # scalar leaf terminal
@@ -1234,11 +1215,7 @@ function _buildwide_parent(ctx::BuildCtx, fields::NamedTuple, rep::TreeData, p, 
     ((map(name, fixed)..., vnames...), (fixcols..., vcols...))
 end
 
-function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::AbstractArray{<:TreeData}, offset, pn, walk::Bool, fieldpath, wfp)
-    k = _repidx(length(p), pn.plan)   # one index serves every field -- fields are `_planequal`, so this level's offsets are identical across them
-    _buildwide(ctx, map(v -> _atposition(parent(v), k), fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
-end
-function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::Tuple{Vararg{TreeData}}, offset, pn, walk::Bool, fieldpath, wfp)
+function _buildwidechild(ctx::BuildCtx, fields::NamedTuple, p::_TreeSeq, offset, pn, walk::Bool, fieldpath, wfp)
     k = _repidx(length(p), pn.plan)   # one index serves every field -- fields are `_planequal`, so this level's offsets are identical across them
     _buildwide(ctx, map(v -> _atposition(parent(v), k), fields), offset, pn.child, walk || !pn.shared, fieldpath, wfp)
 end
@@ -1314,16 +1291,12 @@ function _repidx(n::Int, plan::RaggedPlan)
     end
     1
 end
-function _buildchild(ctx::BuildCtx, p::AbstractArray{<:TreeData}, offset, pn, walk::Bool, fieldpath)
+function _buildchild(ctx::BuildCtx, p::_TreeSeq, offset, pn, walk::Bool, fieldpath)
     c = _atposition(p, _repidx(length(p), pn.plan))
     _buildnode(ctx, c, parent(c), offset, pn.child, walk || !pn.shared, fieldpath)
 end
-function _buildchild(ctx::BuildCtx, p::Tuple{Vararg{TreeData}}, offset, pn, walk::Bool, fieldpath)
-    c = _atposition(p, _repidx(length(p), pn.plan))
-    _buildnode(ctx, c, parent(c), offset, pn.child, walk || !pn.shared, fieldpath)
-end
-_buildchild(ctx::BuildCtx, p::AbstractArray, offset, pn, walk::Bool, fieldpath) = ((:value,), (ValueColumn{eltype(p)}(ctx.root, ctx.plan, ctx.n, fieldpath),))
-_buildchild(ctx::BuildCtx, p::Tuple, offset, pn, walk::Bool, fieldpath) = ((:value,), (ValueColumn{eltype(p)}(ctx.root, ctx.plan, ctx.n, fieldpath),))
+_buildchild(ctx::BuildCtx, p::Union{AbstractArray,Tuple}, offset, pn, walk::Bool, fieldpath) =
+    ((:value,), (ValueColumn{eltype(p)}(ctx.root, ctx.plan, ctx.n, fieldpath),))
 
 _buildfield(ctx::BuildCtx, v::TreeData, offset, pn, walk::Bool, fieldpath) = _buildnode(ctx, v, parent(v), offset, pn, walk, fieldpath)
 _buildfield(ctx::BuildCtx, v, offset, pn, walk::Bool, fieldpath) = ((:value,), (ValueColumn{typeof(v)}(ctx.root, ctx.plan, ctx.n, fieldpath),))

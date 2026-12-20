@@ -2,24 +2,15 @@
     # Regression: `_tmap` ran Base `map` while the gather's own `map` ran inside it, so two
     # `Base._collect` frames sat on the inference stack and inference widened the result to
     # `Vector{_A} where _A`. It did so only for whichever reduction was compiled FIRST; an already-
-    # inferred inner `map` hid the bug. A leaf array type local to this test item makes each call
-    # below a first compilation, whatever ran before it. Each scenario gets its own type, because
-    # one scenario's inner `map` would otherwise warm the cache for the next.
+    # inferred inner `map` hid the bug. Give each scenario a distinct concrete leaf type
+    # so its inner map cannot warm the next scenario's specialization.
     using Statistics
-    struct NestedProbeVec <: AbstractVector{Float64}
+    struct ProbeVec{Scenario} <: AbstractVector{Float64}
         v::Vector{Float64}
     end
-    struct RecordProbeVec <: AbstractVector{Float64}
-        v::Vector{Float64}
-    end
-    struct ChainProbeVec <: AbstractVector{Float64}
-        v::Vector{Float64}
-    end
-    for V in (NestedProbeVec, RecordProbeVec, ChainProbeVec)
-        @eval Base.size(x::$V) = size(x.v)
-        @eval Base.IndexStyle(::Type{$V}) = IndexLinear()
-        @eval Base.getindex(x::$V, i::Int) = x.v[i]
-    end
+    Base.size(x::ProbeVec) = size(x.v)
+    Base.IndexStyle(::Type{<:ProbeVec}) = IndexLinear()
+    Base.getindex(x::ProbeVec, i::Int) = x.v[i]
     vals(i) = Float64.(i .+ (1:3))     # leaf i holds (i+1, i+2, i+3)
     # Literal `dims` inside a function, as at a real call site: `@inferred` on the keyword call
     # itself would pass `dims` as a runtime value, which only infers after one dispatch.
@@ -27,11 +18,11 @@
     mean_subject(x) = mean(x; dims=:subject)
     mean_subject_chain(x) = mean(x; dims=(:subject, :chain))
 
-    nested = TreeData([TreeData(NestedProbeVec(vals(i)), :time => 1:3) for i in 1:4], :subject => 1:4)
+    nested = TreeData([TreeData(ProbeVec{:nested}(vals(i)), :time => 1:3) for i in 1:4], :subject => 1:4)
     @test parent(@inferred sum_subject(nested)) == [14., 18., 22.]
     @test parent(@inferred mean_subject(nested)) == [3.5, 4.5, 5.5]
 
-    rec = TreeData([TreeData(:field => (a=RecordProbeVec(vals(i)), b=RecordProbeVec(2 .* vals(i))), :time => 1:3)
+    rec = TreeData([TreeData(:field => (a=ProbeVec{:record}(vals(i)), b=ProbeVec{:record}(2 .* vals(i))), :time => 1:3)
                     for i in 1:4], :subject => 1:4)
     r = @inferred sum_subject(rec)
     @test parent(parent(r).a) == [14., 18., 22.]
@@ -39,9 +30,9 @@
 
     # Two ragged levels. Pooling both outer axes infers. Reducing only the outermost one runs the
     # gather inside the gather: the same method recursing on its own result, which inference
-    # still widens on a first compilation (measured; it already did before `_serialmap`), so
+    # still widens on a first compilation (it already did before `_serialfill!`), so
     # that case asserts values only.
-    deep = TreeData([TreeData([TreeData(ChainProbeVec(vals(i + c)), :time => 1:3) for c in 0:1], :chain => 1:2)
+    deep = TreeData([TreeData([TreeData(ProbeVec{:chain}(vals(i + c)), :time => 1:3) for c in 0:1], :chain => 1:2)
                      for i in 1:4], :subject => 1:4)
     @test parent(@inferred mean_subject_chain(deep)) == [4., 5., 6.]
     r = sum_subject(deep)

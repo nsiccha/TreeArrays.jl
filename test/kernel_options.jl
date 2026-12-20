@@ -3,15 +3,20 @@
     @kernel (:subject => :stat) withcoords(v, c) = (total=sum(v), count=length(c))
     plain(v) = (total=sum(v),)
     @kernel (:subject => :stat) plain
-    x = TreeData([TreeData([1., 2.], :time => (1, 2)),
-                  TreeData([3., 4.], :time => (2, 3))], :subject => (:a, :b))
+    # Build and call in the same function, before any top-level reduction.
+    function first_reduction()
+        x = TreeData([TreeData([1., 2.], :time => (1, 2)),
+                      TreeData([3., 4.], :time => (2, 3))], :subject => (:a, :b))
+        x, withcoords(x; align=:union)
+    end
+    x, first_result = first_reduction()
+    @test map(p -> parent(p).count, parent(first_result)) == [1, 2, 1]
     for f in (aggregate, withcoords, plain)
         @test_throws DimensionMismatch f(x)
         r = f(x; align=:union, threads=false)
         @test map(p -> parent(p).total, parent(r)) == [1., 5., 4.]
         @test map(p -> parent(p).total, parent(f(x; align=:union, threads=true))) == [1., 5., 4.]
     end
-    @test map(p -> parent(p).count, parent(withcoords(x; align=:union))) == [1, 2, 1]
     @test aggregate([1., 2.]) == (total=3.,)
 end
 
