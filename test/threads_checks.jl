@@ -18,7 +18,7 @@ end
 
 const Q   = (lower = 0.025, median = 0.5, upper = 0.975)
 const PD  = TreeDim(:pct, (0.1, 0.5, 0.9))
-const ts  = collect(0.0:0.5:99.5)
+ts = collect(0.0:0.5:99.5)
 
 # (time x qoi x draw): 200 x 3 x 400 = 240_000 elements, enough work for several tasks.
 x = randn(200, 3, 400)
