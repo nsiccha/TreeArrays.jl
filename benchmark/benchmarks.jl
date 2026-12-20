@@ -1,17 +1,12 @@
-# Minimal-but-representative benchmark of the "full draws -> plot-ready summary"
-# reduction, compared across data-array/table stacks with Chairmarks `@be`.
-#
-# ONE pipeline scenario (user: keep pipelines minimal, start with a single one):
-# a posterior-predictive POPULATION-MEAN TIMECOURSE RIBBON — the shape a
-# `lineribbon` consumes (x = time survives as the ribbon's x-axis):
+# Compare reductions for a population-mean time course with Chairmarks `@be`.
 #
 #   raw draws  [draw x subject x time]
 #     -> mean over :subject   -> population-mean trajectory per (draw, time)
 #     -> quantile over :draw   -> posterior ribbon bands per time
 #   => a (time x band) summary  ->  lineribbon(x = time, bands = …)
 #
-# Backends (the "4" of the user's 4x2 matrix, + a plain-Array floor):
-#   Array           - explicit loops; the "speed of light" floor.
+# Backends
+#   Array           - Statistics.mean and quantile! on dense arrays.
 #   DataFrames      - the incumbent combine(groupby) (must MELT the 3D array into
 #                     an n_draw*n_subj*n_time long frame first).
 #   DimensionalData - named-dim storage + EAGER reduce.
@@ -20,49 +15,17 @@
 #                     valued params must be broken up) — included as a round-trip.
 #   TreeArrays      - chained cross-axis reduction; labels stay axes, nothing melts.
 #
-# Plot tail (AoV + AoG, the "x2") is staged separately (needs the Makie/AoV env);
-# this file is the backend-reduction matrix. NaN-free synthetic data + plain
-# type-7 quantile uniformly => identical numbers + apples-to-apples timing.
+# The plotting benchmark uses a separate environment. All backends use
+# NaN-free synthetic data and type-7 quantiles.
 #
 # Run:  julia --project=benchmark benchmark/benchmarks.jl
 
-using TreeArrays                      # TreeData, TreeDim, mapslices, mean, quantile (bare = TA idiom)
-using Chairmarks, Printf
-import Statistics
-import Tables
+using Chairmarks
 import DataFrames as DF
 import DimensionalData as DD
 import FlexiChains as FC
 
-const N_DRAW = 1000
-const N_SUBJ = 179
-const N_TIME = 50
-const BANDS  = (0.025, 0.1, 0.25, 0.5, 0.75, 0.9, 0.975)   # posterior ribbon (across draws)
-const BANDSV = collect(BANDS)
-
-gen_draws() = randn(N_DRAW, N_SUBJ, N_TIME)   # [draw x subject x time]
-
-# ---------------------------------------------------------------------------
-# 0. Plain Array baseline — explicit loops, the "no abstraction" floor.
-# ---------------------------------------------------------------------------
-function pipeline_array(x)
-    nd, ns, nt = size(x)
-    # m = Matrix{Float64}(undef, nd, nt)                     # population mean per (draw,time)
-    # @inbounds for t in 1:nt, d in 1:nd
-    #     acc = 0.0
-    #     for j in 1:ns
-    #         acc += x[d, j, t]
-    #     end
-    #     m[d, t] = acc / ns
-    # end
-    m = mean(x; dims=2)
-    out = Matrix{Float64}(undef, nt, length(BANDS))        # ribbon per time
-    @inbounds for t in 1:nt
-        Statistics.quantile!(@view(out[t, :]), @view(m[:, 1, t]), BANDSV)
-        # out[t, :] .= Statistics.quantile(@view(m[:, t]), BANDSV)
-    end
-    out
-end
+include("common.jl")
 
 # ---------------------------------------------------------------------------
 # 1. DataFrames — the incumbent combine(groupby) (+ the melt it forces).
@@ -91,13 +54,7 @@ function pipeline_dd(x)
     nd, ns, nt = size(x)
     A = DD.DimArray(x, (DD.Dim{:draw}(1:nd), DD.Dim{:subject}(1:ns), DD.Dim{:time}(1:nt)))
     m = dropdims(Statistics.mean(A; dims = DD.Dim{:subject}); dims = DD.Dim{:subject})  # draw × time
-    mm = parent(m)
-    out = Matrix{Float64}(undef, nt, length(BANDS))
-    @inbounds for t in 1:nt
-        # out[t, :] .= Statistics.quantile(@view(mm[:, t]), BANDSV)
-        Statistics.quantile!(@view(out[t, :]), @view(mm[:, t]), BANDSV)
-    end
-    out
+    ribbon!(parent(m))
 end
 
 # ---------------------------------------------------------------------------
@@ -120,43 +77,22 @@ function pipeline_flexi(x)
             m[d, t] = acc / ns
         end
     end
-    out = Matrix{Float64}(undef, nt, length(BANDS))
-    @inbounds for t in 1:nt
-        out[t, :] .= Statistics.quantile(@view(m[:, t]), BANDSV)
-    end
-    out
+    ribbon!(m)
 end
 
 # ---------------------------------------------------------------------------
 # 4. TreeArrays — chained cross-axis reduction; nothing is stacked/melted.
 # ---------------------------------------------------------------------------
-function pipeline_ta(x)
-    nd, ns, nt = size(x)
-    X = TreeData(x, :draw, :subject, :time => 1:nt)
-    quantile(mean(X; dims = :subject),                     # -> draw × time (population mean)
-             TreeDim(:band, BANDS); dims = :draw)          # -> time × band (posterior ribbon)
-end
+pipeline_ta(x) = ta_summary(x, TreeDim(:band, BANDS))
 
 # ---------------------------------------------------------------------------
 # Correctness: reduce every stack's output to the same (TIME x BANDS) matrix.
 # ---------------------------------------------------------------------------
-canon_array(out::Matrix) = out
-canon_dd(out::Matrix) = out
-canon_flexi(out::Matrix) = out
-
-function canon_df(g2)
-    out = Matrix{Float64}(undef, N_TIME, length(BANDS))
-    for r in eachrow(g2)
-        out[r.time, findfirst(≈(r.band), BANDSV)] = r.val
-    end
-    out
-end
-
-function canon_ta(result)
-    names = Tables.columnnames(Tables.columns(result))
-    @info "TreeArrays melted columns" names
-    valname = only(setdiff(collect(names), (:time, :band)))
-    out = Matrix{Float64}(undef, N_TIME, length(BANDS))
+function canon_table(result)
+    cols = Tables.columns(result)
+    valname = only(setdiff(collect(Tables.columnnames(cols)), (:time, :band)))
+    # A missing (time, band) must fail the comparison with the finite reference.
+    out = fill(NaN, maximum(cols.time), length(BANDS))
     for row in Tables.rows(result)
         out[Int(row.time), findfirst(≈(row.band), BANDSV)] = getproperty(row, valname)
     end
@@ -164,16 +100,16 @@ function canon_ta(result)
 end
 
 const STACKS = [
-    ("Array (floor)",   pipeline_array, canon_array),
-    ("DataFrames",      pipeline_df,    canon_df),
-    ("DimensionalData", pipeline_dd,    canon_dd),
-    ("FlexiChains",     pipeline_flexi, canon_flexi),
-    ("TreeArrays",      pipeline_ta,    canon_ta),
+    ("Array (floor)",   pipeline_array, identity),
+    ("DataFrames",      pipeline_df,    canon_table),
+    ("DimensionalData", pipeline_dd,    identity),
+    ("FlexiChains",     pipeline_flexi, identity),
+    ("TreeArrays",      pipeline_ta,    canon_table),
 ]
 
 function check_equivalence()
     x = gen_draws()
-    ref = canon_array(pipeline_array(x))
+    ref = pipeline_array(x)
     println("output-equivalence vs Array floor:")
     for (name, f, canon) in STACKS
         try
@@ -201,12 +137,6 @@ function run_benchmarks()
         end
     end
 end
-
-fmt_time(t) = t < 1e-6 ? @sprintf("%.1f ns", t*1e9) :
-              t < 1e-3 ? @sprintf("%.1f μs", t*1e6) :
-              t < 1.0  ? @sprintf("%.2f ms", t*1e3) : @sprintf("%.2f s", t)
-fmt_bytes(b) = b < 1024 ? "$(b) B" :
-               b < 1024^2 ? @sprintf("%.1f KiB", b/1024) : @sprintf("%.2f MiB", b/1024^2)
 
 check_equivalence()
 run_benchmarks()
