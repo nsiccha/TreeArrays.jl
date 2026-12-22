@@ -1,7 +1,7 @@
 module TreeArraysFlexiChainsExt
 
 using TreeArrays
-using TreeArrays: meta, name, _isaxis
+using TreeArrays: meta, name, _dimat, _isaxis, _stackcells
 using FlexiChains: FlexiChains, FlexiChain, FlexiSummary, Parameter, Extra
 
 # ===================== ingest: FlexiChain -> TreeData =====================
@@ -113,15 +113,9 @@ function _nest_matrix_of_arrays(mat::AbstractMatrix, basedims::Tuple{Vararg{Tree
             "TreeArrays: cannot ingest array-valued $what: cell $i has eltype $(eltype(cell)) where cell 1 " *
             "has eltype $ET -- mixed element types cannot nest; split the key upstream."))
     end
-    ni, nc = size(mat)
-    cube = Array{ET}(undef, ni, nc, sz0...)
-    inner = ntuple(_ -> Colon(), length(sz0))
-    for j in 1:nc, i in 1:ni
-        @views cube[i, j, inner...] .= mat[i, j]
-    end
     elemdims = length(sz0) == 1 ? (TreeDim(:elem),) :
         ntuple(i -> TreeDim(Symbol(:elem_, i)), length(sz0))
-    TreeData(cube, basedims..., elemdims...)
+    TreeData(_stackcells(ET, mat, sz0), basedims..., elemdims...)
 end
 
 # ===================== emit: TreeData -> FlexiChain =====================
@@ -226,13 +220,6 @@ function _requirenumeric(T::Type, what)
     nothing
 end
 
-function _dim_by_name(X::TreeData, nm::Symbol)
-    for d in TreeArrays.dims(X)
-        name(d) == nm && return d
-    end
-    throw(ArgumentError("TreeArrays: no dim named `:$nm` on this node -- it carries $(map(name, TreeArrays.dims(X)))."))
-end
-
 function _param_symbols(vals::AbstractVector, what)
     names = map(v -> Symbol(string(v)), vals)
     seen, dups = Set{Symbol}(), Symbol[]
@@ -246,7 +233,7 @@ function _param_symbols(vals::AbstractVector, what)
 end
 
 function _index_or_default(X::TreeData, nm::Symbol, n::Int)
-    v = meta(_dim_by_name(X, nm)).values
+    v = meta(_dimat(TreeArrays.dims(X), Val(nm))).values
     v isa Missing && return collect(1:n)
     if v isa Union{Tuple,AbstractVector,AbstractRange} && all(x -> x isa Integer, v)
         length(v) == n || throw(ArgumentError(

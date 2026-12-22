@@ -31,3 +31,21 @@ end
     x = TreeData([unlabelled, TreeData([3., 4.], :draw)], :chain)
     @test Array(TreeActualArray(x; dims=:draw, align=:error_equal)) == [1. 3.; 2. 4.]
 end
+
+@testitem "@kernel needs only its own name, and names the kernel freely" begin
+    module OnlyKernel
+        using TreeArrays: @kernel
+        @kernel (:draw => :stat) function X(s)
+            (; total = sum(s))
+        end
+        @kernel (:time => :stat) function s(y, t)
+            (; tmax = t[argmax(y)])
+        end
+        peak(y, t) = (; top = maximum(y) + first(t))
+        @kernel (:time => :stat) coords=true peak
+    end
+    tree = TreeData([1.0 5.0; 3.0 4.0], :draw, :time => [10, 20])
+    @test [parent(r).total for r in parent(OnlyKernel.X(tree))] == [4.0, 9.0]
+    @test [parent(r).tmax for r in parent(OnlyKernel.s(tree))] == [20, 20]
+    @test [parent(r).top for r in parent(OnlyKernel.peak(tree))] == [15.0, 14.0]
+end

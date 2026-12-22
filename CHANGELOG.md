@@ -13,6 +13,34 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.10
+
+- A table row now always carries the coordinates of the sibling it came from.
+  Same-shaped siblings that differ only in a fixed dim (subjects on one time
+  grid, each with its own `dose`), and record siblings with their own labels,
+  used to melt under the first sibling's values. Each dim is checked on its
+  own, so the dims siblings share stay constant-storage columns.
+- `TreeTable(x; wide=…)` refuses, by name, to put values recorded at different
+  coordinates into one row: widening `:subject` when each subject has its own
+  times used to file every value under the first subject's times. Melt long,
+  or make one table per level.
+- `wide=` accepts a labelled axis that all siblings share even when another
+  axis differs between them (`wide=:band` with per-subject times), and an axis
+  shared by a record's fields when those are different kinds of reduction (a
+  mean beside named quantiles, observations beside a mean).
+- A record holding a wrapped scalar beside a plain one melts in either order.
+- Reading a column of a record whose fields have different types no longer
+  allocates per element.
+- A sweep (`map` or `stack` over `TreeDim`s) treats any fixed value as one
+  position, as it already did for numbers. A fixed string was swept character
+  by character, and a fixed symbol threw. Sweeping a reduced dim is refused by
+  name.
+- Broadcasting pairs trees by position when their backing arrays start at
+  different indices, so `X .- mean(X; dims)` works on shifted axes.
+- Reducing an already fully reduced tree over the same dim returns it
+  unchanged, whether its value is stored as an array or a scalar.
+- `@kernel` works when it is the only name imported from TreeArrays.
+
 ## 0.2.9
 
 - `TreeActualArray` rejects record fields whose live coordinates disagree,

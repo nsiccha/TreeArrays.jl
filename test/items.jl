@@ -730,7 +730,7 @@ end
         # wide-emit (decision 1kpyu7n): the `:stat` record (trough/peak/
         # baseline/dtrough/dpeak) fans out to one column per field -- no
         # field-key column, no row-dim of its own. All 5 fields share the
-        # SAME population/posterior axes (validated by `_fieldsig`), so
+        # SAME population/posterior axes (validated by `_checkfieldcoords`), so
         # those are de-duplicated to ONE column pair, not 5.
         stat_fields = (:trough, :peak, :baseline, :dtrough, :dpeak)
         sch = Tables.schema(stats_percentiles)
@@ -801,7 +801,7 @@ end
         # record-key column, no row-dim of its own -- fields `a`/`b` fan out
         # to their own terminal columns, but SHARE their common fixed :tag
         # dim as ONE column (both fields agree on it, validated by
-        # `_fieldsig` -- scope-fork 2), not a duplicated a_tag/b_tag pair.
+        # `_checkfieldcoords` -- scope-fork 2), not a duplicated a_tag/b_tag pair.
         recvalue(s, which) = which === :a ? 1000.0 + s : 2000.0 + s
         recleaves = [TreeData(:rec => (; a=TreeData(recvalue(s, :a), TreeDim(:tag, :fixedtag)), b=TreeData(recvalue(s, :b), TreeDim(:tag, :fixedtag)))) for s in 1:3]
         Y = TreeData(recleaves, TreeDim(:scenario, (:a, :b, :c)))
@@ -1007,12 +1007,9 @@ end
     # 1's dose on every subject's rows -- silently reintroducing the metadata smear (§6)
     # that TreeArrays exists to retire, at exactly the boundary TreeArrays owns.
     #
-    # Scope, precisely: divergence is detected from SHAPE or from AXIS coordinates, and
-    # the fixed dims then follow that verdict. A cohort agreeing on BOTH and differing
-    # only on a fixed value is still smeared -- decision 4b3vcd's beta case, unchanged
-    # and deliberate (detecting it needs a per-element walk, which is O(rows) -- see
-    # `_coordsig`). Pinned at the bottom so that boundary stays visible in the tests
-    # rather than reading like an oversight.
+    # The verdict is per dim: a cohort agreeing on shape and on every axis but not on a
+    # fixed value (the last case below, decision 4b3vcd's beta case) keeps its shared
+    # axis columns and reads only the differing dim per row.
     @testset "Tables.jl: per-sibling FIXED dims are read per row, never smeared (ragged)" begin
         doses = [20, 200, 20]
         vals  = [randn(n) for n in (2, 4, 3)]
@@ -1035,13 +1032,14 @@ end
                          :subject => ["s1", "s2", "s3"])
         @test Tables.getcolumn(Tables.columns(agree), :dose) isa TreeArrays.ConstColumn
 
-        # 4b3vcd beta, UNCHANGED: identical shape AND identical axis coords, differing
-        # fixed value only -> the divergence is not detected, and the representative's
-        # value is reported for every row. This is the documented boundary, not a
-        # regression of the above: express a per-sibling value as an AXIS coordinate.
-        smeared = TreeData([TreeData(randn(3), :time => 1:3; dose = 10d) for d in 1:3],
-                           :subject => ["s1", "s2", "s3"])
-        @test Tables.getcolumn(Tables.columns(smeared), :dose) == fill(10, 9)
+        # identical shape AND identical axis coordinates, differing fixed value only:
+        # every row still carries its own subject's dose, never the first subject's.
+        ownfixed = TreeData([TreeData(randn(3), :time => 1:3; dose = 10d) for d in 1:3],
+                            :subject => ["s1", "s2", "s3"])
+        ocols = Tables.columns(ownfixed)
+        @test all(r.dose == 10 * parse(Int, r.subject[2:end]) for r in Tables.rowtable(ownfixed))
+        @test Tables.getcolumn(ocols, :dose) isa TreeArrays.WalkConstColumn
+        @test Tables.getcolumn(ocols, :time) isa TreeArrays.AxisColumn
     end
 
     # The lazy-column invariant (decision 1uzarfr) has to survive the ragged path too:

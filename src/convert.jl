@@ -55,6 +55,17 @@ function _fromcells(c1::NamedTuple, cells, outer, spec, path, off)
     TreeData(:field => NamedTuple{ks}(raw), outer...)
 end
 
+# One dense (cells..., elem...) copy of array cells that all have size `sz`. Shared with the
+# FlexiChains ingest.
+function _stackcells(::Type{T}, cells::AbstractArray, sz::Dims) where T
+    out = Array{T}(undef, size(cells)..., sz...)
+    inner = map(_ -> Colon(), sz)
+    for (I, cell) in zip(CartesianIndices(size(cells)), cells)
+        copyto!(view(out, Tuple(I)..., inner...), cell)
+    end
+    out
+end
+
 function _fromcells(c1::AbstractArray, cells, outer, spec, path, off)
     sz = size(c1)
     for c in cells
@@ -65,12 +76,7 @@ function _fromcells(c1::AbstractArray, cells, outer, spec, path, off)
     end
     if all(_allnumbers, cells)                                   # one dense leaf over (outer..., inner...)
         names = _axnames(spec, length(sz), path, off, true)
-        T = mapreduce(eltype, promote_type, cells)
-        out = Array{T}(undef, size(cells)..., sz...)
-        inner = ntuple(_ -> Colon(), length(sz))
-        for I in CartesianIndices(cells)
-            copyto!(view(out, Tuple(I)..., inner...), cells[I])
-        end
+        out = _stackcells(mapreduce(eltype, promote_type, cells), cells, sz)
         TreeData(out, outer..., map((n, s) -> TreeDim(n, 1:s), names, sz)...)
     else                                                          # ragged: one child per position
         names, rest = _axnames(spec, length(sz), path, off, false)

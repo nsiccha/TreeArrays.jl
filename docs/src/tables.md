@@ -4,7 +4,7 @@ Choose a table or numeric array view for a downstream consumer, and convert Dime
 
 ## Tables
 
-A tree implements Tables.jl. Array axes become long coordinate columns; record fields become wide value columns. `TreeTable` additionally pivots an explicitly chosen axis.
+A tree implements Tables.jl. Array axes become long coordinate columns; record fields become wide value columns. `TreeTable` additionally pivots an explicitly chosen axis. It refuses a pivot that would place values recorded at different coordinates in one row.
 
 ```@example interoperability
 using TreeArrays, Tables

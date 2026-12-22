@@ -51,13 +51,34 @@ With `dims=nothing`, delegate to `std(parent(X); corrected)`.
 Statistics.std(X::TreeData; corrected::Bool=true, dims=nothing, threads::Bool=true, align=nothing) =
     isnothing(dims) ? std(parent(X); corrected) : mapslices(_ScalarKernel(v -> std(v; corrected)), X; dims, threads, align)
 
-# quantile delegates to mapslices; pdim bundles the output axis name + values,
-# kept EXACTLY as given (Tuple stays Tuple, Vector stays Vector, Number stays
-# Number) -- fed RAW to quantile!, which mirrors the same container back into
-# the leaf (decision xxmv6c option 2). The tree machinery (_leafreduce) handles
-# the resulting Tuple- and scalar-parent leaves directly, including when a
-# quantile leaf feeds a CHAINED quantile call. One sort buffer per task (`_ScratchKernel`,
-# threading.jl): one per call on the serial path.
+# The three spellings of quantile levels, each as the probabilities to compute and the leaf
+# that carries the result:
+#   `TreeDim`               an axis (or a fixed dim, for a scalar level). The container is kept
+#                           EXACTLY as given (Tuple stays Tuple, Vector stays Vector, Number
+#                           stays Number) and fed RAW to quantile!, which mirrors it back into
+#                           the leaf (decision xxmv6c option 2); `_leafreduce` handles Tuple-
+#                           and scalar-parent leaves, so a quantile leaf can be reduced again.
+#   `NamedTuple`            a WIDE record, one field per level: what the Tables melt spreads
+#                           into columns. Its axis name `:quantile` shows in `show` only.
+#   `name => NamedTuple`    an ordinary axis labelled by the NAMES (Symbols) and computed from
+#                           the probabilities, which the axis does not retain. Orientation
+#                           stays a VIEW choice (`TreeTable(wide=:band)`; decision e18kfn).
+const _QuantileLevels = Union{TreeDim,NamedTuple,Pair{Symbol,<:NamedTuple}}
+_levelprobs(p::TreeDim) = meta(p).values
+_levelprobs(p::NamedTuple) = values(p)
+_levelprobs(p::Pair) = values(last(p))
+_levelleaf(p::TreeDim) = q -> TreeData(q, p)
+_levelleaf(::NamedTuple{names}) where names = q -> TreeData(:quantile => NamedTuple{names}(q))
+_levelleaf(p::Pair) = _levelleaf(TreeDim(first(p), keys(last(p))))
+
+# One pass per slice: `q!(scratch, probabilities)` sorts the kernel's own copy of the slice and
+# reads every level off it (`_ScratchKernel`, threading.jl: one buffer per call on the serial
+# path, one per task when threaded). Shared with the `nanquantile` extension.
+Base.@constprop :aggressive function _mapquantile(q!::F, X::TreeData, levels; dims, threads, align) where F
+    probs, leaf = _levelprobs(levels), _levelleaf(levels)
+    mapslices(_ScratchKernel(s -> leaf(q!(s, probs)), _eltype(X)), X; dims, threads, align)
+end
+
 """
     quantile(X::TreeData, probabilities::TreeDim; dims, threads=true, align=nothing)
     quantile(X::TreeData, probabilities::NamedTuple; dims, threads=true, align=nothing)
@@ -75,34 +96,8 @@ with the same forms; it drops NaNs per slice and returns NaN for an empty valid
 slice. Threading and ragged alignment follow [`mapslices`](@ref), with threading
 enabled by default here.
 """
-function Statistics.quantile(X::TreeData, pdim::TreeDim; dims, threads::Bool=true, align=nothing)
-    p = meta(pdim).values
-    mapslices(_ScratchKernel(s -> TreeData(quantile!(s, p), pdim), _eltype(X)), X; dims, threads, align)
-end
-
-# a NamedTuple `p` packs the SAME one-pass quantile! computation into a WIDE
-# record leaf (fields named by `keys(p)`, one value per `values(p)` level)
-# instead of a band-axis leaf -- the producer side for the Tables bridge's
-# wide-emit. `:quantile` is the record axis's own name -- cosmetic/`show`-only
-# post-wide-emit (the field-key column it would have produced in long mode is
-# exactly what the wide Tables melt drops).
-function Statistics.quantile(X::TreeData, p::NamedTuple; dims, threads::Bool=true, align=nothing)
-    k = _ScratchKernel(s -> TreeData(:quantile => NamedTuple{keys(p)}(quantile!(s, values(p)))), _eltype(X))
-    mapslices(k, X; dims, threads, align)
-end
-
-# A name<->prob spec `:band => (median=0.5, q025=0.025, ...)` reduces to a band AXIS labeled by the
-# NAMES (keys, as Symbols) and computed from the PROBS (values). The result is an ordinary
-# Symbol-Tuple axis leaf -- no dim-model change, `meta.values` already carries the levels -- so
-# `TreeTable(wide=:band)` spreads the levels into columns while `wide=()` keeps them as one long
-# `:band` column: orientation stays a VIEW choice (decision e18kfn / option A'), unlike the
-# `p::NamedTuple` record method above which bakes WIDE at reduction time. Same one-pass
-# reused-scratch quantile! as the TreeDim form; the probs are consumed here, not retained on the axis.
-function Statistics.quantile(X::TreeData, (nm, spec)::Pair{Symbol, <:NamedTuple}; dims, threads::Bool=true, align=nothing)
-    pdim  = TreeDim(nm, keys(spec))
-    probs = values(spec)
-    mapslices(_ScratchKernel(s -> TreeData(quantile!(s, probs), pdim), _eltype(X)), X; dims, threads, align)
-end
+Statistics.quantile(X::TreeData, levels::_QuantileLevels; dims, threads::Bool=true, align=nothing) =
+    _mapquantile(quantile!, X, levels; dims, threads, align)
 
 # Highest-density intervals (the brms/bambi-style summary): the SHORTEST interval holding at
 # least `mass` of the draws. Computed on a sorted copy -- never mutating the caller's slice --

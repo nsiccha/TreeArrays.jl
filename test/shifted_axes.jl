@@ -102,3 +102,31 @@ end
         @test collect(TreeActualArray(selectdim(x, :draw => [2, 1]))) == m[[2, 1], :]
     end
 end
+
+@testitem "broadcasting pairs shifted trees by position" begin
+    using OffsetArrays
+    m = [1.0 10 100; 3 30 300]
+    labels = [:a, :b, :c]
+    plain = TreeData(m, :draw, :coef => labels)
+    for offsets in ((0, -1), (5, -1), (0, 0))
+        x = TreeData(OffsetArray(m, offsets...), :draw, :coef => labels)
+        for d in (:draw, :coef)
+            k = d === :draw ? 1 : 2
+            centred = x .- mean(x; dims=d)
+            @test axes(parent(centred)) == axes(parent(x))
+            @test collect(parent(centred)) == m .- sum(m; dims=k) ./ size(m, k)
+            @test dims(centred) == dims(x)
+        end
+        # the first tree is the reference: its indices, both trees' values by position
+        for (a, b) in ((x, plain), (plain, x))
+            both = a .+ 2 .* b
+            @test axes(parent(both)) == axes(parent(a))
+            @test collect(parent(both)) == 3 .* m
+        end
+    end
+    leaves = [TreeData([1.0, 2], :time => [0, 1]), TreeData([3.0, 4, 5], :time => [0, 1, 2])]
+    ragged, shifted = TreeData(leaves, :subject => ["x", "y"]), TreeData(OffsetArray(leaves, -1), :subject => ["x", "y"])
+    for r in (ragged .+ shifted, shifted .+ ragged)
+        @test map(parent, collect(parent(r))) == [[2.0, 4], [6.0, 8, 10]]
+    end
+end

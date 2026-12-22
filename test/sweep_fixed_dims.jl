@@ -38,6 +38,26 @@
     @test parent(fixedgrid)[] == 5
     @test dimnames(fixedgrid) == (:a, :b)
 
+    # Any single value is one position: a string is not swept by character, and a symbol,
+    # which Base cannot iterate, is no different from a number.
+    for value in ("ab", :ab, 7, 1 => 2)
+        sched = TreeDim(:schedule, value)
+        for ds in ((xdim, sched), (sched, xdim))
+            X = map(identity, Iterators.product(ds...))
+            k = findfirst(==(sched), ds)
+            @test size(parent(X)) == (2,)
+            @test all(c -> c[k] === value, parent(X))
+            @test dims(X) === (xdim, sched)
+        end
+        single = map(string, sched)
+        @test parent(single) == string(value)
+        @test dims(single) === (sched,)
+        @test parent(stack(string, sched)) == string(value)
+    end
+    reduced = TreeDim(:gone, nothing)
+    @test_throws "`gone` was reduced away" map(identity, reduced)
+    @test_throws "`gone` was reduced away" map(identity, Iterators.product(xdim, reduced))
+
     # Axis-only products keep their argument order and arbitrary rank.
     for n in (1, 3, 6, 10)
         axes = ntuple(i -> TreeDim(Symbol(:axis, i), (1, 2)), n)
