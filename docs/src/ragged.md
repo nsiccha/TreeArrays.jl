@@ -63,7 +63,7 @@ This pooling path requires array-backed leaves and matching kept axes. If a kept
 
 ## Metadata
 
-Do not encode varying sibling attributes solely as fixed metadata inside leaves. In the conformable ragged table path, a fixed coordinate can be taken from the first sibling. Put a varying attribute on an outer axis or in a record field so that it is represented as data.
+Each table row reads its coordinates, including fixed metadata such as a subject's `dose`, from its own leaf. A reduction that pools leaves has one result for all of them and keeps the first leaf's fixed metadata. Put an attribute that varies between pooled leaves on an outer axis or in a record field, so that it is represented as data.
 
 For an `AbstractArray` consumer, the [array-view alignment policies](tables.md#Numeric-arrays) select positions and have a different purpose from union/intersection reductions.
 
