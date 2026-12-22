@@ -470,10 +470,10 @@ outer axes; select a record field before pooling.
 must be thread-safe and must not mutate input slices. Threaded reducers may
 retain scratch buffers per task. A missing dimension raises an error.
 """
-Base.@constprop :aggressive function Base.mapslices(f, X::TreeArray; dims, coords::Bool=false, threads::Bool=false, align=nothing)
+Base.@constprop :aggressive function Base.mapslices(f, X::TreeData; dims, coords::Bool=false, threads::Bool=false, align=nothing)
     valwant = Val(_dimnames(dims))
     _checkalign(align)
-    _assertdimsexist(X, valwant)
+    _assertdimsexist(X, valwant)   # a typo, before any structural check can mistake it for a shape
     _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
 end
 function _mapslices(f, X::TreeArray, valwant::Val{want}, threads::Bool, align) where want
@@ -539,12 +539,6 @@ function _fieldwant(child, field, ghosts, valwant::Val{want}) where want
     Val(filter(!in(absent), want))
 end
 
-Base.@constprop :aggressive function Base.mapslices(f, X::TreeNamedTuple; dims, coords::Bool=false, threads::Bool=false, align=nothing)
-    valwant = Val(_dimnames(dims))
-    _checkalign(align)
-    _assertdimsexist(X, valwant)
-    _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
-end
 function _mapslices(f, X::TreeNamedTuple, valwant::Val{want}, threads::Bool, align) where want
     rec  = outerdim(X)
     name(rec) in want && throw(ArgumentError(
@@ -563,12 +557,6 @@ function _mapslices(f, X::TreeNamedTuple, valwant::Val{want}, threads::Bool, ali
     TreeData(newfields, (;dims = (TreeArrays.dims(sample)..., extra..., rec), outer_dim = rec))
 end
 
-Base.@constprop :aggressive function Base.mapslices(f, X::TreeRaggedArray; dims, coords::Bool=false, threads::Bool=false, align=nothing)
-    valwant = Val(_dimnames(dims))
-    _checkalign(align)
-    _assertdimsexist(X, valwant)   # a typo, before any structural check can mistake it for a shape
-    _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
-end
 function _mapslices(f, X::TreeRaggedArray, valwant::Val{want}, threads::Bool, align) where want
     _isstraddle(X, valwant) && return _pooledstraddle(f, X, valwant, threads, align)   # outer axis + named leaf-inner dims: pool
     r = _reduceouter(f, X, valwant, threads, align)
@@ -599,12 +587,6 @@ end
 # a Vector (which references the children, never copies their backing) delegates to it rather than
 # duplicating `_reduceouter` / `_pooledstraddle` for a Tuple parent. A scalar-tuple LEAF has only
 # its outer axis, so that same delegation reduces it as a dense array. (snag nanquantile-tree.)
-Base.@constprop :aggressive function Base.mapslices(f, X::TreeTuple; dims, coords::Bool=false, threads::Bool=false, align=nothing)
-    valwant = Val(_dimnames(dims))
-    _checkalign(align)
-    _assertdimsexist(X, valwant)
-    _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
-end
 function _mapslices(f, X::TreeTuple, valwant::Val{want}, threads::Bool, align) where want
     any(nm -> nm in map(name, TreeArrays.dims(X)), want) &&
         return _mapslices(f, TreeData(collect(parent(X)), meta(X)), valwant, threads, align)   # outer/straddle: reuse the ragged path
@@ -708,13 +690,19 @@ _poolinput(::Union{typeof(mean),typeof(sum),typeof(var),typeof(std),_ScalarKerne
 # (`quantile!` sorts in place) can never see a previous kept index's tail; a kernel that RETAINS
 # its slice receives owned storage through `_poolinput` before the next refill.
 function _fillbag!(bag::AbstractVector, contribs)
-    off = 1
-    for v in contribs
-        copyto!(bag, off, v)
-        off += length(v)
-    end
-    @assert off - 1 == length(bag) "_fillbag! under-filled the pooled bag ($(off - 1) of $(length(bag))): the kept-index slice lengths disagree with the reduced-axis sizes"
+    n = _refill!(bag, contribs)
+    @assert n == length(bag) "_fillbag! under-filled the pooled bag ($n of $(length(bag))): the kept-index slice lengths disagree with the reduced-axis sizes"
     bag
+end
+# The copy itself, returning how much of the bag it filled: an aligned label pools only the
+# leaves that carry it.
+function _refill!(bag::AbstractVector, contribs)
+    n = 0
+    for v in contribs
+        copyto!(bag, n + 1, v)
+        n += length(v)
+    end
+    n
 end
 
 # Pooling needs positional agreement, not full conformability (todo 1ynv0r4). Every leaf must be
@@ -722,10 +710,10 @@ end
 # named inner dim, or carrying a pre-reduced ghost where the prototype has a live axis (mixed
 # provenance: stale parent data pooling beside live data), refuses rather than mis-pool. The KEPT
 # inner axes must match in LENGTH and COORDINATES (else one kept index pools positions that mean
-# different things); the REDUCED inner axes may differ freely. Fixed-dim VALUES are deliberately
-# NOT cross-checked: decision 4b3vcd's beta case assumes siblings agree on fixed values (the Tables
-# adapter documents + test-pins the same boundary) -- a per-sibling-varying value belongs in an
-# axis coordinate, not a fixed dim.
+# different things); the REDUCED inner axes may differ freely. Fixed-dim VALUES are NOT
+# cross-checked: the pooled result carries leaf 1's, so pooling leaves whose fixed values differ
+# (subjects with their own `dose`) reports one of them. The Tables melt reads such a dim per row
+# (`_agreeing`, tables.jl); here one output row has no single right value.
 function _assertpoolable(els, proto, keepaxes, keptdims, want, align)
     p1  = parent(proto)
     needalign = false
@@ -889,12 +877,7 @@ function _alignedstraddle(f, els, ps, keepaxes, keptdims, ghosts, bag, threads::
     inds = _alignedindices(plan, axes(first(sls)))
     outs = _tmap(_PoolKernel(f, bag), inds, sum(length, ps), threads) do pk, i
         I = _ordinal(inds, i)
-        n = 0
-        for (j, loc) in _atlabel(contributors, I)
-            v = vec(_atposition(sls[j], _localidx(loc, I)))
-            copyto!(pk.bag, n + 1, v)
-            n += length(v)
-        end
+        n = _refill!(pk.bag, (vec(_atposition(sls[j], _localidx(loc, I))) for (j, loc) in _atlabel(contributors, I)))
         _leafreduce(pk.f, _poolinput(pk.f, view(pk.bag, 1:n)), threads, align)
     end
     _assemble(outs, map(first, plan), ghosts)

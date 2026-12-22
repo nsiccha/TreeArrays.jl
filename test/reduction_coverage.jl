@@ -49,3 +49,17 @@ end
     @test Tables.schema(empty).names == (:assay, :time, :band, :value)
     @test length(Tables.rowtable(result)) == 9
 end
+
+@testitem "reducing a fully reduced tree again is a no-op for either storage" begin
+    using Statistics
+    draws = [1.0, 2, 6]
+    # a scalar backing after the first reduction, and its 0-dimensional array twin
+    scalar = mean(TreeData(draws, :draw); dims=:draw)
+    dense = TreeData(fill(3.0), TreeDim(:draw, nothing))
+    for x in (scalar, dense), f in (mean, sum, x -> mapslices(maximum, x; dims=:draw))
+        again = f === mean || f === sum ? f(x; dims=:draw) : f(x)
+        @test only(parent(again)) == 3.0
+        @test map(TreeArrays.name, dims(again)) == (:draw,)
+    end
+    @test_throws "exists nowhere in this tree" mean(scalar; dims=:drw)
+end

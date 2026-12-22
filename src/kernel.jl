@@ -74,9 +74,14 @@ macro kernel(spec, args...)
             "@kernel: `coords=false` on `$nm`, which takes TWO positional arguments -- drop the " *
             "second argument, or say `coords=true`")
     end
-    treemethod = (isnothing(explicit) ? arity == 2 : explicit) ?
-        :($nm(X::TreeData; threads::Bool=false, align=nothing) = mapslices((s, c) -> TreeData($into => $nm(s, c)), X; dims=$reduces, coords=true, threads, align)) :
-        :($nm(X::TreeData; threads::Bool=false, align=nothing) = mapslices(s -> TreeData($into => $nm(s)), X; dims=$reduces, threads, align))
+    withcoords = isnothing(explicit) ? arity == 2 : explicit
+    # The method lands in the caller's module, so everything but the kernel's own name is
+    # ours: interpolated functions (`using TreeArrays: @kernel` alone suffices) and gensyms
+    # (a kernel may itself be called `X` or `s`).
+    X = gensym(:X)
+    slice = withcoords ? (gensym(:slice), gensym(:coords)) : (gensym(:slice),)
+    treemethod = :($nm($X::$TreeData; threads::Bool=false, align=nothing) =
+        $mapslices(($(slice...),) -> $TreeData($into => $nm($(slice...))), $X; dims=$reduces, coords=$withcoords, threads, align))
     # a def -> also emit the plain array kernel; a bare name -> just wrap an existing function.
     esc(fdef isa Symbol ? treemethod : Expr(:block, fdef, treemethod))
 end
