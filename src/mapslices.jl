@@ -59,6 +59,36 @@ end
 # lift (`ks` becomes `where`-bound) is enough for Base's own eachslice to see a literal.
 @inline _eachslice(A::AbstractArray, ::Val{ks}) where ks = eachslice(A; dims=ks)
 
+# ===================== fixed dims of pooled nodes =====================
+# Pooling merges several nodes into one, and their fixed dims (a subject's `dose`) with them. A
+# value they share still describes the result. A value they do not share describes none of it:
+# the reduction ran over that dim too, so the dim is reduced, like the axis being pooled.
+#
+# Whether they agree is data, but the KIND of a dim is part of the tree's type, and siblings must
+# share one layout. So the choice cannot be made where the nodes merge: pooling subjects within
+# each study would leave `dose` fixed in one study and reduced in the next, a tree no table can
+# read. Each merge records its answer in a `_Pooled` value instead, whose type is the same either
+# way, and `_settle` makes one choice per dim for the whole result, on the way out of `mapslices`.
+struct _Pooled{V}
+    value::V        # the first node's
+    agree::Bool     # do all pooled nodes carry it?
+end
+_ispooled(d::TreeDim) = meta(d).values isa _Pooled
+_ispooled(::Type{T}) where {N,M,T<:TreeDim{N,M}} = fieldtype(M, :values) <: _Pooled
+
+# The dims of the node that pools `els`, given the first one's `ds`. Every element has the same
+# dim layout (`_assertgatherlayout`, `_assertpoolable`), so a dim is found by its position.
+# `@generated` for the same reason as `_splitdims`; without fixed dims this is `ds` itself.
+@generated function _pooleddims(els, ds::Tuple)
+    any(((i, d),) -> _dimkind(d) === :fixed, _dimtypes(ds)) || return :ds
+    out = [_dimkind(d) === :fixed ? :(_pooleddim(els, ds[$i], Val($i))) : :(ds[$i]) for (i, d) in _dimtypes(ds)]
+    :(($(out...),))
+end
+function _pooleddim(els, d, ::Val{i}) where i
+    v = meta(d).values
+    TreeDim(name(d), _Pooled(v, all(el -> _sigmatch(meta(TreeArrays.dims(el)[i]).values, v), els)))
+end
+
 # ===================== coordinate-aware kernels (`coords=true`) =====================
 # A kernel sees the DATA slice by default. `mapslices(f, X; dims, coords=true)` additionally
 # hands it the COORDINATES of the axis being reduced -- what `trapz(t, y)` and `t[argmax(y)]`
@@ -177,11 +207,11 @@ _fieldkeys(p::NamedTuple) = map(Val, keys(p))
 _fieldkeys(p::Tuple) = keys(p)
 _reassemble(::NamedTuple{ks}, fields) where ks = NamedTuple{ks}(fields)
 _reassemble(::Tuple, fields)                   = Tuple(fields)
-_leafmeta(proto::TreeNamedTuple) = (;dims = TreeArrays.dims(proto), outer_dim = outerdim(proto))
+_leafmeta(proto::TreeNamedTuple, ds=TreeArrays.dims(proto)) = (;dims = ds, outer_dim = outerdim(proto))
 # a TreeTuple leaf never carries an `outer_dim` (positional fields have no naming axis to
 # record); if a future path builds a TreeTuple WITH one, this drops it silently -- widen
 # this method (not a bespoke special case) if that ever becomes real.
-_leafmeta(proto::TreeTuple)      = (;dims = TreeArrays.dims(proto))
+_leafmeta(proto::TreeTuple, ds=TreeArrays.dims(proto)) = (;dims = ds)
 # Reducing an axis of length 0 whose elements are THEMSELVES TreeData: the gather has no
 # leaf to push `f` into, and no prototype to rebuild the node's structure from. Unlike a
 # zero-length NUMERIC slice (which `f` handles itself -- `nanquantile` of an empty slice is
@@ -198,7 +228,8 @@ function _gatherfields(f, els, proto, threads::Bool, align)
     end
     ks = _fieldkeys(parent(proto))
     fields = map(k -> _leafreduce(f, map(el -> _fieldleaf(el, k), els), threads, align), ks)
-    TreeData(_reassemble(parent(proto), fields), _recordmeta(proto, fields, align))
+    pooled = _leafmeta(proto, _pooleddims(els, TreeArrays.dims(proto)))
+    TreeData(_reassemble(parent(proto), fields), _recordmeta(pooled, fields, align))
 end
 # A record leaf's field is either a TreeData (it knows its own dims) or a RAW backing value. A raw
 # numeric ARRAY field shares the record's inner axes, so it is gathered as a child leaf over those
@@ -213,9 +244,8 @@ _wrapfield(v, el) = v
 _wrapfield(v::AbstractArray{<:Number}, el) = _aschild(v, _innerdims(el))
 # The record's own dims are its prototype's -- unless `align=` re-labelled an inner axis in the
 # fields, in which case the record must carry the fields' aligned axis, not leaf 1's labels.
-_recordmeta(proto, fields, ::Nothing) = _leafmeta(proto)
-function _recordmeta(proto, fields, ::Symbol)
-    m = _leafmeta(proto)
+_recordmeta(m, fields, ::Nothing) = m
+function _recordmeta(m, fields, ::Symbol)
     i = findfirst(x -> x isa TreeData, fields)
     i === nothing && return m
     fd = TreeArrays.dims(fields[i])
@@ -253,7 +283,7 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
         pos = _ordinal(inds, i)
         _leafreduce(fk, map(P -> _atposition(P, pos), ps), threads, align)
     end
-    TreeData(_refuserecords(vals), meta(proto))
+    TreeData(_refuserecords(vals), merge(meta(proto), (; dims = _pooleddims(els, TreeArrays.dims(proto)))))
 end
 _leafreduce(f, sl::AbstractArray, threads::Bool, align) = f(sl)
 
@@ -343,7 +373,7 @@ function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
         vs = T[_atposition(ps[j], _localidx(loc, I)) for (j, loc) in rows]
         _leafreduce(_coordsubset(fk, rows, multi), vs, threads, align)
     end
-    d1 = TreeArrays.dims(proto)
+    d1 = _pooleddims(els, TreeArrays.dims(proto))
     TreeData(_refuserecords(vals), merge(meta(proto), (; dims = (map(first, plan)..., d1[nd+1:end]...))))
 end
 
@@ -371,44 +401,46 @@ end
 # reports `complete = false` at a non-concrete boundary (a JAGGED nesting hides its children's
 # names), so the type alone cannot PROVE absence there. The walk never guesses: an incomplete
 # result sends the caller to the instance (`_absentdims` below).
-_alldimnames(::Type{T}) where T<:TreeData = begin
+#
+# `keep` selects the dims to name: all of them here, the pooled ones for `_settle` below.
+_alldimnames(::Type{T}, keep=Returns(true)) where T<:TreeData = begin
     isconcretetype(T) || return ((), false)          # jagged: cannot see through, cannot prove absence
-    own = map(name, _alldimsof(T))
-    cnames, complete = _childdimnames(fieldtype(T, :parent))
+    own = map(name, filter(keep, _alldimsof(T)))
+    cnames, complete = _childdimnames(fieldtype(T, :parent), keep)
     ((own..., cnames...), complete)
 end
-_childdimnames(::Type{P}) where P<:AbstractArray{<:TreeData}        = _alldimnames(eltype(P))
-_childdimnames(::Type{P}) where P<:Tuple{TreeData,Vararg{TreeData}} = _alldimnames(eltype(P))
-_childdimnames(::Type{P}) where P<:TreeData                         = _alldimnames(P)   # bookkeeping wrapper
-_childdimnames(::Type{P}) where P<:NamedTuple = begin               # a record: union over its fields
+_childdimnames(::Type{P}, keep) where P<:AbstractArray{<:TreeData}        = _alldimnames(eltype(P), keep)
+_childdimnames(::Type{P}, keep) where P<:Tuple{TreeData,Vararg{TreeData}} = _alldimnames(eltype(P), keep)
+_childdimnames(::Type{P}, keep) where P<:TreeData                         = _alldimnames(P, keep)   # bookkeeping wrapper
+_childdimnames(::Type{P}, keep) where P<:NamedTuple = begin               # a record: union over its fields
     acc, complete = (), true
     for i in 1:fieldcount(P)
         F = fieldtype(P, i)
-        nms, ok = F <: TreeData ? _alldimnames(F) : ((), true)
+        nms, ok = F <: TreeData ? _alldimnames(F, keep) : ((), true)
         acc = (acc..., nms...)
         complete &= ok
     end
     (acc, complete)
 end
-_childdimnames(::Type{P}) where P<:AbstractArray = ((), true)       # dense leaf
-_childdimnames(::Type{P}) where P<:Tuple         = ((), true)
-_childdimnames(::Type{P}) where P                = ((), true)       # scalar leaf
+_childdimnames(::Type{P}, keep) where P<:AbstractArray = ((), true)       # dense leaf
+_childdimnames(::Type{P}, keep) where P<:Tuple         = ((), true)
+_childdimnames(::Type{P}, keep) where P                = ((), true)       # scalar leaf
 
 # The INSTANCE always knows its own dims, even where the type does not. Only walked when the
 # type walk came back incomplete AND a name looked absent -- i.e. a jagged tree with a
 # suspected typo. Never on the hot path.
-_instancedimnames(X::TreeData) = (acc = Symbol[]; _collectdimnames!(acc, X); acc)
-function _collectdimnames!(acc, X::TreeData)
-    for d in TreeArrays.dims(X); push!(acc, name(d)); end
-    _collectchildnames!(acc, parent(X))
+_instancedimnames(X::TreeData, keep=Returns(true)) = (acc = Symbol[]; _collectdimnames!(acc, X, keep); acc)
+function _collectdimnames!(acc, X::TreeData, keep)
+    for d in TreeArrays.dims(X); keep(d) && push!(acc, name(d)); end
+    _collectchildnames!(acc, parent(X), keep)
 end
-_collectchildnames!(acc, p::AbstractArray{<:TreeData}) = (for el in p; _collectdimnames!(acc, el); end; acc)
-_collectchildnames!(acc, p::Tuple{Vararg{TreeData}})   = (for el in p; _collectdimnames!(acc, el); end; acc)
-_collectchildnames!(acc, p::NamedTuple) = (for v in values(p); v isa TreeData && _collectdimnames!(acc, v); end; acc)
-_collectchildnames!(acc, p::TreeData)   = _collectdimnames!(acc, p)   # bookkeeping wrapper
-_collectchildnames!(acc, p::AbstractArray) = acc                      # dense leaf
-_collectchildnames!(acc, p::Tuple)         = acc
-_collectchildnames!(acc, p)                = acc                      # scalar leaf
+_collectchildnames!(acc, p::AbstractArray{<:TreeData}, keep) = (for el in p; _collectdimnames!(acc, el, keep); end; acc)
+_collectchildnames!(acc, p::Tuple{Vararg{TreeData}}, keep)   = (for el in p; _collectdimnames!(acc, el, keep); end; acc)
+_collectchildnames!(acc, p::NamedTuple, keep) = (for v in values(p); v isa TreeData && _collectdimnames!(acc, v, keep); end; acc)
+_collectchildnames!(acc, p::TreeData, keep)   = _collectdimnames!(acc, p, keep)   # bookkeeping wrapper
+_collectchildnames!(acc, p::AbstractArray, keep) = acc                      # dense leaf
+_collectchildnames!(acc, p::Tuple, keep)         = acc
+_collectchildnames!(acc, p, keep)                = acc                      # scalar leaf
 
 # `@generated`, so the common case folds away at compile time: a correct `dims=` on a concrete
 # tree costs nothing at runtime.
@@ -443,6 +475,41 @@ end
           "`dims=` is foundALL -- a name that resolves nowhere is a typo, not an empty reduction.")
 end
 
+# ===================== `_settle`: one choice per pooled fixed dim =====================
+# Replace every `_Pooled` value (`_pooleddims` above) in a finished reduction: a dim that every
+# merge agreed on keeps its values, any other is reduced throughout. The names come from the type
+# where it shows them, so a result that pooled no fixed dim is returned as is, and one that
+# pooled a single fixed dim infers as two result types.
+@generated function _poolednames(::Type{T}) where T<:TreeData
+    names, complete = _alldimnames(T, _ispooled)
+    :(($(map(Val, Tuple(unique(names)))), $complete))
+end
+function _settle(X::TreeData)
+    names, complete = _poolednames(typeof(X))
+    _settle(X, complete ? names : map(Val, Tuple(unique(_instancedimnames(X, _ispooled)))))
+end
+_settle(X, ::Tuple{}) = X
+_settle(X, names::Tuple) = _settle(
+    _agrees(X, names[1]) ? _settled(X, names[1], Val(true)) : _settled(X, names[1], Val(false)),
+    Base.tail(names))
+
+const _TreeParts = Union{AbstractArray{<:TreeData},Tuple,NamedTuple}
+_agrees(X::TreeData, nm::Val) = all(d -> _agrees(d, nm), dims(X)) && _agrees(parent(X), nm)
+_agrees(d::TreeDim{N}, ::Val{N}) where N = (v = meta(d).values; !(v isa _Pooled) || v.agree)
+_agrees(d::TreeDim, ::Val) = true
+_agrees(p::_TreeParts, nm::Val) = all(x -> _agrees(x, nm), p)
+_agrees(x, ::Val) = true
+
+_settled(X::TreeData, nm::Val, keep::Val) = TreeData(_settled(parent(X), nm, keep),
+    merge(meta(X), (; dims = map(d -> _settled(d, nm, keep), dims(X)))))
+_settled(d::TreeDim{N}, ::Val{N}, keep::Val) where N = _settleddim(d, meta(d).values, keep)
+_settled(d::TreeDim, ::Val, ::Val) = d
+_settled(p::_TreeParts, nm::Val, keep::Val) = map(x -> _settled(x, nm, keep), p)
+_settled(x, ::Val, ::Val) = x
+_settleddim(d, v::_Pooled, ::Val{true}) = TreeDim(name(d), v.value)
+_settleddim(d, ::_Pooled, ::Val{false}) = sliced(d)
+_settleddim(d, v, ::Val) = d
+
 """
     mapslices(f, X::TreeData; dims, coords=false, threads=false, align=nothing)
 
@@ -450,7 +517,10 @@ Apply `f` to each slice along the named dimensions and return a [`TreeData`](@re
 `dims` is a symbol or a collection of symbols. The function returns a scalar
 (to collapse the dimensions) or a tree (to introduce an output axis or record).
 Wrap a named-tuple result with `TreeData(name => result)`. Reduced dimensions
-remain in metadata but no longer contribute array axes.
+remain in metadata but no longer contribute array axes. Pooling trees keeps a
+fixed dimension that they all share, such as a common `dose`. One whose value
+differs between trees pooled into the same result is reduced as well, in every
+part of the result.
 Reductions act on each record field independently. Each field must carry all
 requested dimensions, including any already reduced to metadata. Naming the
 record's field axis in `dims` raises an `ArgumentError`, even alongside a
@@ -474,7 +544,7 @@ Base.@constprop :aggressive function Base.mapslices(f, X::TreeData; dims, coords
     valwant = Val(_dimnames(dims))
     _checkalign(align)
     _assertdimsexist(X, valwant)   # a typo, before any structural check can mistake it for a shape
-    _mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align)
+    _settle(_mapslices(_wantcoords(f, Val(coords)), X, valwant, threads, align))
 end
 function _mapslices(f, X::TreeArray, valwant::Val{want}, threads::Bool, align) where want
     _checkcoverage(TreeArrays.dims(X), want)
@@ -643,10 +713,11 @@ function _pooledstraddle(f, X::TreeRaggedArray, ::Val{want}, threads::Bool, alig
         ", not array-backed. Pooling across a record / tuple / doubly-ragged leaf is not implemented -- " *
         "select one field first (`X.field` maps over the leaves), or reduce the inner dim(s) first, then " *
         "the outer axis."))
-    keepaxes, keptdims, trailing, _ = _splitdims(TreeArrays.dims(proto), Val(ndims(p)), Val(want))
+    keepaxes, keptdims, _, _ = _splitdims(TreeArrays.dims(proto), Val(ndims(p)), Val(want))
     # same structure; kept axes match in length + coords -- or, under `align=`, may differ (realigned below)
     needalign = _assertpoolable(els, proto, keepaxes, keptdims, want, align)
     _checkcoverage((alldims..., dims(proto)...), want)
+    _, _, trailing, _ = _splitdims(_pooleddims(els, TreeArrays.dims(proto)), Val(ndims(p)), Val(want))
     ps     = map(parent, els)                             # the leaves' own backing arrays -- never stacked
     ghosts = (trailing..., map(sliced, outer)..., alldims[n_outer+1:end]...)   # reduced inner + outer, sliced
     T      = mapreduce(eltype, promote_type, ps)         # the pooled bag's eltype (what `vcat` would give)
@@ -710,10 +781,8 @@ end
 # named inner dim, or carrying a pre-reduced ghost where the prototype has a live axis (mixed
 # provenance: stale parent data pooling beside live data), refuses rather than mis-pool. The KEPT
 # inner axes must match in LENGTH and COORDINATES (else one kept index pools positions that mean
-# different things); the REDUCED inner axes may differ freely. Fixed-dim VALUES are NOT
-# cross-checked: the pooled result carries leaf 1's, so pooling leaves whose fixed values differ
-# (subjects with their own `dose`) reports one of them. The Tables melt reads such a dim per row
-# (`_agreeing`, tables.jl); here one output row has no single right value.
+# different things); the REDUCED inner axes may differ freely, and so may fixed-dim VALUES
+# (`_pooleddims`).
 function _assertpoolable(els, proto, keepaxes, keptdims, want, align)
     p1  = parent(proto)
     needalign = false

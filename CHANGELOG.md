@@ -13,6 +13,18 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.11
+
+- **Breaking:** a reduction that pools trees no longer reports the first one's
+  value for a fixed dim that differs between them. Averaging over subjects with
+  `dose = 20` and `dose = 200` used to return a result, and a table, labelled
+  `dose = 20`. That dim is now reduced, like `:subject` itself, and has no table
+  column. A value that all pooled trees share is kept as before. If one part of
+  a result pools differing values, the dim is reduced in all of it, so the parts
+  still form one table. To keep a differing value, reduce within each group, or
+  put it on an axis. Pooling trees that carry a fixed dim now infers as one of
+  two result types; every other reduction infers as before.
+
 ## 0.2.10
 
 - A table row now always carries the coordinates of the sibling it came from.
