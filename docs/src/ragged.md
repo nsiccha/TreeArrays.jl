@@ -63,7 +63,7 @@ This pooling path requires array-backed leaves and matching kept axes. If a kept
 
 ## Metadata
 
-Each table row reads its coordinates, including fixed metadata such as a subject's `dose`, from its own leaf. A reduction that pools leaves has one result for all of them and keeps the first leaf's fixed metadata. Put an attribute that varies between pooled leaves on an outer axis or in a record field, so that it is represented as data.
+Each table row reads its coordinates, including fixed metadata such as a subject's `dose`, from its own leaf. A reduction that pools leaves has one result for all of them. It keeps fixed metadata that the pooled leaves share. If their values differ, that dimension is reduced too: averaging over subjects with doses 20 and 200 gives a result without a dose, and its table has no `dose` column. When only some parts of a result pool differing values, the dimension is reduced in every part, so they still form one table. To keep such an attribute in the result, put it on an outer axis and reduce within each of its values.
 
 For an `AbstractArray` consumer, the [array-view alignment policies](tables.md#Numeric-arrays) select positions and have a different purpose from union/intersection reductions.
 

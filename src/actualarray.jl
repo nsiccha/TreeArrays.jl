@@ -334,7 +334,7 @@ function TreeActualArray(tree::TreeRaggedArray; dims::Union{Symbol,Nothing}=noth
     # Every sibling must carry the same physical-axis structure at the same rank -- a leaf
     # missing an axis, or carrying a pre-reduced ghost where the prototype has a live axis
     # (mixed provenance), would silently misalign positions. Fixed-dim VALUES are not
-    # cross-checked: the view carries leaf 1's, as a pooled reduction does.
+    # cross-checked: only the physical axes reach the view.
     refsig = _dimlayout(first_leaf)
     lengths = Vector{Int}(undef, length(leaves))
     for (j, leaf) in enumerate(leaves)
