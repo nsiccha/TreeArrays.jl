@@ -13,6 +13,27 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.12
+
+- Reducing in steps now describes the same result as reducing in one call. After
+  a reduction to one number per leaf, such as
+  `mean(X; dims = (:draw, :time))`, a second reduction over `:subject` dropped
+  every dim the leaves carried, including a `dose` that all subjects share. Those
+  dims now stay on the result, under the 0.2.11 rule: a shared value is kept, one
+  that differs is reduced.
+- **Breaking:** if such leaves carry a fixed dim and the second reduction keeps an
+  axis, for example averaging over replicates while keeping `:subject`, each kept
+  position is now a tree with its own `dose`. `parent` of the result used to be a
+  plain array of numbers without the doses. Read the numbers from the `value`
+  column of its table, or with `map(parent, parent(result))`. A `TreeTable` that
+  pivots `:subject` wide now refuses such a result if the doses differ, because one
+  row would mix them. Without a fixed dim the result is still a plain numeric array.
+- A table of a reduced record has one column for a fixed dim that all its fields
+  carry. The record repeats its fields' dims, so tabulating it, for example
+  `mean(record; dims = :draw)` with a `dose` on every field, failed with
+  `duplicate field name`. A record whose own value contradicts its fields' is
+  refused by name.
+
 ## 0.2.11
 
 - **Breaking:** a reduction that pools trees no longer reports the first one's

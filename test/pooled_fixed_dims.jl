@@ -151,3 +151,108 @@
         @test isconcretetype(only(Base.return_types(over_draw, (typeof(shared),))))
     end
 end
+
+# A reduction to one number per leaf leaves the dims on the leaf. Reducing over the leaves next must
+# merge those dims like any other leaf's, so that reducing in steps describes the same result.
+@testitem "reducing scalar leaves keeps the dims they carry" begin
+    using Statistics, Tables
+    C = TreeArrays
+    described(X) = map(d -> C.name(d) => C.meta(d).values, dims(X))
+    subject(s; dims...) = TreeData(100.0s .+ reshape(1.0:6.0, 2, 3), :draw, :time => [0.0, 1.0, 2.0]; dims...)
+    cohort(doses) = TreeData([subject(s; dose = d) for (s, d) in enumerate(doses)], :subject)
+    plain = TreeData([subject(s) for s in 1:2], :subject)
+    shared, differing = cohort((20, 20)), cohort((20, 200))
+    inner(X) = mean(X; dims = (:draw, :time))
+    rows(X) = Tables.rowtable(X)
+
+    @testset "in steps == in one call" begin
+        for X in (plain, shared, differing)
+            one, two = mean(X; dims = (:draw, :time, :subject)), mean(inner(X); dims = :subject)
+            @test isequal(described(one), described(two)) && parent(one) ≈ parent(two)
+            # reduced dims are listed in the order they were reduced
+            three = mean(mean(mean(X; dims = :draw); dims = :time); dims = :subject)
+            @test isequal(Set(described(three)), Set(described(one))) && parent(three) ≈ parent(one)
+        end
+        # kernels that return an axis or a record
+        for p in (:band => (lo = 0.1, hi = 0.9), (lo = 0.1, hi = 0.9)), X in (plain, shared, differing)
+            one = quantile(X, p; dims = (:draw, :time, :subject))
+            @test isequal(described(one), described(quantile(inner(X), p; dims = :subject)))
+        end
+        # studies with their own dose keep it. One that mixes doses reduces it in both.
+        studies(ds...) = TreeData([cohort(d) for d in ds], :study)
+        for X in (studies((20, 20), (200, 200)), studies((20, 20), (20, 200)))
+            one, two = mean(X; dims = (:draw, :time, :subject)), mean(inner(X); dims = :subject)
+            @test all(isequal(described(a), described(b)) for (a, b) in zip(parent(one), parent(two)))
+            @test isequal(rows(one), rows(two))
+        end
+        @test [r.dose for r in rows(mean(inner(studies((20, 20), (200, 200))); dims = :subject))] == [20, 200]
+    end
+
+    @testset "each kept position keeps its own value" begin
+        # replicates of a cohort: averaging over them is per subject
+        reps(X) = TreeData([inner(X) for _ in 1:3], :rep)
+        @test [(r.subject, r.dose) for r in rows(mean(reps(differing); dims = :rep))] == [(1, 20), (2, 200)]
+        grid(dose) = TreeData([inner(subject(10a + b; dose = dose(a, b))) for a in 1:2, b in 1:3], :study, :subject)
+        @test [(r.study, r.dose) for r in rows(mean(grid((a, b) -> 20a); dims = :subject))] == [(1, 20), (2, 40)]
+        @test !(:dose in Tables.schema(mean(grid((a, b) -> 20b); dims = :subject)).names)
+        # subjects matched by label
+        study(ids, doses) = TreeData([inner(subject(s; dose = d)) for (s, d) in enumerate(doses)], :subject => ids)
+        X = TreeData([study(["a", "b"], [20, 200]), study(["b", "c"], [200, 50])], :study)
+        for (align, want) in (:union => ["a" => 20, "b" => 200, "c" => 50], :intersect => ["b" => 200])
+            @test sort([r.subject => r.dose for r in rows(mean(X; dims = :study, align))]) == want
+        end
+        positional = TreeData((inner(subject(1; dose = 20)), inner(subject(2; dose = 20))), :subject => (1, 2))
+        @test only(rows(mean(positional; dims = :subject))).dose == 20
+    end
+
+    @testset "numbers without a fixed dim stay a numeric array" begin
+        grid = TreeData([inner(subject(10a + b)) for a in 1:2, b in 1:3], :study, :subject)
+        m = mean(grid; dims = :subject)
+        @test parent(m) isa Vector{Float64}
+        @test isequal(described(m), (:study => missing, :draw => nothing, :time => nothing, :subject => nothing))
+        m = mean(TreeData([inner(plain) for _ in 1:3], :rep); dims = :rep)
+        @test parent(m) isa Vector{Float64} && parent(m) ≈ map(parent, parent(inner(plain)))
+        @test map(C.name, dims(m)) == (:subject, :draw, :time, :rep)
+        # leaves without dims are plain numbers, before and after
+        m = mean(TreeData([TreeData(1.0), TreeData(3.0)], :subject); dims = :subject)
+        @test parent(m) === 2.0 && map(C.name, dims(m)) == (:subject,)
+    end
+
+    @testset "records" begin
+        rec(s, d) = TreeData(:stat => (; a = subject(s; dose = d), b = subject(-s; dose = d)))
+        records(doses) = TreeData([rec(s, d) for (s, d) in enumerate(doses)], :subject)
+        for (doses, X) in ((20, 20) => shared, (20, 200) => differing)
+            m = mean(inner(records(doses)); dims = :subject)
+            # `:subject` is on the record, which also repeats its fields' dims
+            one = Set(described(mean(X; dims = (:draw, :time, :subject))))
+            @test isequal(Set(filter(p -> first(p) !== :stat, collect(described(m)))), one)
+            @test issubset(described(m.a), one)
+            row = only(rows(m))
+            @test row.a == 153.5 && row.b == -146.5
+            @test propertynames(row) == (X === shared ? (:dose, :a, :b) : (:a, :b))
+        end
+        # a fixed dim that the record repeats from its fields is one column
+        @test rows(inner(rec(1, 20))) == [(dose = 20, a = 103.5, b = -96.5)]
+        @test rows(inner(records((20, 200)))) == [(subject = 1, dose = 20, a = 103.5, b = -96.5),
+                                                  (subject = 2, dose = 200, a = 203.5, b = -196.5)]
+        over_time = mean(mean(records((20, 20)); dims = :draw); dims = :subject)
+        @test map(r -> (r.time, r.dose), rows(over_time)) == [(0.0, 20), (1.0, 20), (2.0, 20)]
+        for X in (inner(rec(1, 20)), inner(records((20, 200))), over_time)
+            @test Tables.schema(X).names == propertynames(Tables.columns(X))
+        end
+        # one that only the record has keeps its column, and one that contradicts the fields is refused
+        scalars(; k...) = TreeData(:stat => (; a = TreeData(1.0; k...), b = TreeData(2.0; k...)))
+        own(d; k...) = TreeData(parent(scalars(; k...)), merge(C.meta(scalars(; k...)), (; dims = (C.TreeDim(:dose, d), dims(scalars(; k...))...))))
+        @test rows(own(20)) == [(dose = 20, a = 1.0, b = 2.0)] == rows(own(20; dose = 20))
+        @test_throws "container dim `:dose` is 30, but the record's fields carry 20" Tables.columns(own(30; dose = 20))
+    end
+
+    @testset "inference" begin
+        over_subject(X) = mean(X; dims = :subject)
+        x = inner(plain)
+        @test isconcretetype(only(Base.return_types(over_subject, (typeof(x),))))
+        x, y = inner(shared), inner(differing)
+        both = only(Base.return_types(over_subject, (typeof(x),)))
+        @test Set(Base.uniontypes(both)) == Set((typeof(over_subject(x)), typeof(over_subject(y))))
+    end
+end

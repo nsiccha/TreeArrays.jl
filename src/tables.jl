@@ -140,7 +140,8 @@ function _ownschema(::Type{T}, ::Type{P}, alldims) where {T<:TreeData,P<:NamedTu
     recname = name(fieldtype(fieldtype(T, :meta), :outer_dim))
     own = filter(d -> name(d) !== recname, alldims)
     _verifycontaineraxes(own, P)   # parroted live axes name-match the rep field (values are instance-only)
-    fixed = _flatfixed(filter(d -> _dimkind(d) !== :axis, own))
+    shared = _sharedfixednames(P)
+    fixed = _flatfixed(filter(d -> _dimkind(d) !== :axis && !(name(d) in shared), own))
     (Symbol[map(name, fixed)...], Type[map(_fixedtype, fixed)...])
 end
 
@@ -152,7 +153,8 @@ end
 # instance-only, so `Tables.schema` -- like the rowdims-mismatch shape -- succeeds and
 # `Tables.columns` is where a value divergence is caught), and `_verifycontaineraxis` checks
 # the values there. A container axis with no field counterpart, or with divergent labels,
-# throws BY NAME; ghosts and fixed dims keep today's behavior (`_flatfixed`).
+# throws BY NAME. A parroted fixed dim (a `dose` every field carries) contributes no column
+# either (`_sharedfixednames`); any other fixed dim is the container's own and gets one.
 function _verifycontaineraxes(own, ::Type{P}) where P<:NamedTuple
     any(d -> _dimkind(d) === :axis, own) || return nothing
     fnames = _repfieldaxisnames(P)
@@ -170,6 +172,25 @@ function _repfieldaxisnames(::Type{P}) where P<:NamedTuple
     F <: TreeData || return ()
     fall = _alldimsof(F)
     Tuple(name(d) for d in fall if _dimkind(d) === :axis)
+end
+# The fixed dims a record's fields emit as ONE unprefixed column: the representative's, where
+# `_wideschema` shares its dims. Fields that fan out prefix theirs (`a_dose`), so they share none.
+function _sharedfixednames(::Type{P}) where P<:NamedTuple
+    fieldcount(P) > 0 && all(F -> F <: TreeData, fieldtypes(P)) || return ()
+    F = fieldtype(P, 1)
+    Q = _parentof(F)
+    Q <: NamedTuple && return ()
+    Q <: TreeData && return _sharedfixednames(NamedTuple{fieldnames(P),Tuple{map(_parentof, fieldtypes(P))...}})
+    Tuple(name(d) for d in _alldimsof(F) if _dimkind(d) === :fixed)
+end
+function _verifycontainerfixed(d::TreeDim, rep::TreeData)
+    parent(rep) isa TreeData && return _verifycontainerfixed(d, parent(rep))
+    ds = TreeArrays.dims(rep)
+    v = meta(ds[findfirst(x -> name(x) === name(d), ds)]).values
+    isequal(v, meta(d).values) || error("TreeArrays Tables adapter: container dim `:$(name(d))` is " *
+        "$(repr(meta(d).values)), but the record's fields carry $(repr(v)) -- a record container must " *
+        "duplicate its fields' value, not diverge")
+    nothing
 end
 function _verifycontaineraxis(d::TreeDim, rep)
     n = name(d)
@@ -979,8 +1000,12 @@ function _buildnode(ctx::BuildCtx, X::TreeData, p::NamedTuple{names}, offset, pn
         _dimkind(d) === :axis || continue
         _verifycontaineraxis(d, first(values(p)))   # values must agree with the rep field
     end
-    fixed = _flatfixed(filter(d -> _dimkind(d) !== :axis, own))
-    fixidx = _fixedidxs(alldims, k -> name(alldims[k]) !== recname)
+    shared = _sharedfixednames(typeof(p))
+    for d in own
+        _dimkind(d) === :fixed && name(d) in shared && _verifycontainerfixed(d, first(values(p)))
+    end
+    fixed = _flatfixed(filter(d -> _dimkind(d) !== :axis && !(name(d) in shared), own))
+    fixidx = _fixedidxs(alldims, k -> name(alldims[k]) !== recname && !(name(alldims[k]) in shared))
     fixcols = _fixedcols(ctx, alldims, fixidx, _agreeing(ctx.root, alldims, fp, Val(offset)), offset, fp)
     _joincols((map(name, fixed), fixcols), _buildwide(ctx, p, offset, pn, fp, Val((FP..., first(names)))))
 end
