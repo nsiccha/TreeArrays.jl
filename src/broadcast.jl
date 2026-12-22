@@ -95,8 +95,14 @@ function _tbccontainer(f, args, ref)
             string(map(name, TreeArrays.dims(a)[1:nd])) * " vs " * string(map(name, outer)) *
             " (names, lengths and labels must all agree)."))
     end
-    leaf(i) = _tbcnode(f, map(a -> a isa TreeData ? parent(a)[i] : a, args))
-    out = ref isa TreeTuple ? ntuple(leaf, length(P)) : map(leaf, CartesianIndices(P))
+    # Trees pair by position: matching labels can sit at different origins.
+    leaf(k) = _tbcnode(f, map(a -> a isa TreeData ? _atposition(parent(a), k) : a, args))
+    out = if ref isa TreeTuple
+        ntuple(leaf, length(P))
+    else
+        origin = first(CartesianIndices(P))
+        map(i -> leaf(i - origin + oneunit(i)), CartesianIndices(P))
+    end
     TreeData(out, meta(ref))
 end
 
@@ -144,5 +150,9 @@ function _bcprep(a::TreeData, ref, refax)
             "the other. A tree stretches along an axis only where it carries it as a reduced or fixed dim " *
             "(e.g. `X .- mean(X; dims = :" * string(name(rd)) * ")`); otherwise rebuild it with that axis."))
     end
-    reshape(p, ntuple(j -> (k = findfirst(==(j), pos); k === nothing ? 1 : size(p, k)), length(refax)))
+    # On the reference's own axes, so operands pair by position (their labels were matched
+    # above) and a shifted reference keeps its indices.
+    rp = parent(ref)
+    shape(j) = Base.has_offset_axes(rp) ? axes(rp, j) : size(rp, j)
+    reshape(p, ntuple(j -> j in pos ? shape(j) : 1, length(refax)))
 end

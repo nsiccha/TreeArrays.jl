@@ -31,6 +31,15 @@ time.
 - A record holding a wrapped scalar beside a plain one melts in either order.
 - Reading a column of a record whose fields have different types no longer
   allocates per element.
+- A sweep (`map` or `stack` over `TreeDim`s) treats any fixed value as one
+  position, as it already did for numbers. A fixed string was swept character
+  by character, and a fixed symbol threw. Sweeping a reduced dim is refused by
+  name.
+- Broadcasting pairs trees by position when their backing arrays start at
+  different indices, so `X .- mean(X; dims)` works on shifted axes.
+- Reducing an already fully reduced tree over the same dim returns it
+  unchanged, whether its value is stored as an array or a scalar.
+- `@kernel` works when it is the only name imported from TreeArrays.
 
 ## 0.2.9
 
