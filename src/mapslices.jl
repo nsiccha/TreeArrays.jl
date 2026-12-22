@@ -212,6 +212,24 @@ _leafmeta(proto::TreeNamedTuple, ds=TreeArrays.dims(proto)) = (;dims = ds, outer
 # record); if a future path builds a TreeTuple WITH one, this drops it silently -- widen
 # this method (not a bespoke special case) if that ever becomes real.
 _leafmeta(proto::TreeTuple, ds=TreeArrays.dims(proto)) = (;dims = ds)
+# Wrap the results gathered at each kept position. Scalar leaves reduce to scalar trees that carry
+# the leaves' dims. If those are all reduced they say the same at every position, so the node
+# carries them and the numbers stay a plain numeric array. A fixed dim can differ by position (each
+# subject's `dose`), so then every position keeps its own tree, as array leaves do.
+_gathered(vals, m) = TreeData(_refuserecords(vals), m)
+_gathered(vals::AbstractArray{T}, m) where T<:TreeData{<:Number} = _gathered(vals, m, _reducedonly(T))
+_gathered(vals, m, ::Nothing) = TreeData(vals, m)
+function _gathered(vals, m, ghosts::Tuple)
+    _, axs, rest, _ = _splitdims(m.dims, Val(ndims(vals)), Val(()))
+    TreeData(map(parent, vals), merge(m, (; dims = (axs..., _exclude(ghosts, Val(map(name, m.dims)))..., rest...))))
+end
+# The dims of a tree type whose dims are all reduced, else `nothing`. Read off the type, so the
+# storage of a result never depends on its values.
+@generated function _reducedonly(::Type{T}) where T<:TreeData
+    isconcretetype(T) && all(d -> _dimkind(d) === :ghost, _alldimsof(T)) || return nothing
+    :(($(map(d -> :(TreeDim($(QuoteNode(name(d))), nothing)), _alldimsof(T))...),))
+end
+
 # Reducing an axis of length 0 whose elements are THEMSELVES TreeData: the gather has no
 # leaf to push `f` into, and no prototype to rebuild the node's structure from. Unlike a
 # zero-length NUMERIC slice (which `f` handles itself -- `nanquantile` of an empty slice is
@@ -273,7 +291,9 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
     _assertgatherlayout(els, proto)
     proto isa Union{TreeNamedTuple,TreeTuple} && return _gatherfields(f, els, proto, threads, align)
     p = parent(proto)
-    p isa AbstractArray || return _leafreduce(f, map(parent, els), threads, align)  # scalar leaf: reduce directly, no positions
+    # scalar leaf: reduce directly, no positions. The leaves' dims describe the result too.
+    p isa AbstractArray || return _scalarleaf(_leafreduce(f, map(parent, els), threads, align),
+        _pooleddims(els, TreeArrays.dims(proto)))
     # `els`, never `sl`: re-walking a lazy outer axis is exactly the cost `fcb3f9a` removed.
     _conformable(els, proto, align) || return _alignedgather(f, els, proto, threads, align)
     ps = map(parent, els)
@@ -283,9 +303,14 @@ _leafreduce(f, sl::AbstractArray{<:TreeData}, threads::Bool, align) = begin
         pos = _ordinal(inds, i)
         _leafreduce(fk, map(P -> _atposition(P, pos), ps), threads, align)
     end
-    TreeData(_refuserecords(vals), merge(meta(proto), (; dims = _pooleddims(els, TreeArrays.dims(proto)))))
+    _gathered(vals, merge(meta(proto), (; dims = _pooleddims(els, TreeArrays.dims(proto)))))
 end
 _leafreduce(f, sl::AbstractArray, threads::Bool, align) = f(sl)
+
+# A leaf that held one number keeps its dims on the reduced number (`draw` and `time` from an
+# earlier reduction, a `dose`). Without dims it stays a plain number.
+_scalarleaf(out, ::Tuple{}) = out
+_scalarleaf(out, ds::Tuple) = _assemble(out, (), ds)
 
 # Equal lengths and labels do not imply equal axes: a :time leaf must never
 # pool positionally with a :dose leaf. Check layout before label alignment too;
@@ -374,7 +399,7 @@ function _alignedgather(f, els, proto, threads::Bool, align::Symbol)
         _leafreduce(_coordsubset(fk, rows, multi), vs, threads, align)
     end
     d1 = _pooleddims(els, TreeArrays.dims(proto))
-    TreeData(_refuserecords(vals), merge(meta(proto), (; dims = (map(first, plan)..., d1[nd+1:end]...))))
+    _gathered(vals, merge(meta(proto), (; dims = (map(first, plan)..., d1[nd+1:end]...))))
 end
 
 # A `coords=true` kernel reducing the outer axis was bound to that axis's labels (`_bindcoords`).
@@ -982,5 +1007,5 @@ _refuserecords(vals::Union{NamedTuple, AbstractArray{<:NamedTuple}}) = error(
     "array of structs -- a shape no reduction can read. Return a named record leaf instead, " *
     "`TreeData(:stat => (; lo = …, hi = …))` (as `quantile(X, p::NamedTuple)` does with `:quantile`), " *
     "or a scalar.")
-_assemble(outs, keptdims, trailing)           = TreeData(_refuserecords(outs), (;dims = (keptdims..., trailing...)))
+_assemble(outs, keptdims, trailing)           = _gathered(outs, (;dims = (keptdims..., trailing...)))
 _assemble(outs::TreeData, keptdims, trailing) = TreeData(outs, keptdims..., trailing...)
