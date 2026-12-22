@@ -13,6 +13,25 @@ API states the version as its floor, for example `[compat] TreeArrays =
 when it resolves, instead of failing or silently behaving differently at run
 time.
 
+## 0.2.10
+
+- A table row now always carries the coordinates of the sibling it came from.
+  Same-shaped siblings that differ only in a fixed dim (subjects on one time
+  grid, each with its own `dose`), and record siblings with their own labels,
+  used to melt under the first sibling's values. Each dim is checked on its
+  own, so the dims siblings share stay constant-storage columns.
+- `TreeTable(x; wide=…)` refuses, by name, to put values recorded at different
+  coordinates into one row: widening `:subject` when each subject has its own
+  times used to file every value under the first subject's times. Melt long,
+  or make one table per level.
+- `wide=` accepts a labelled axis that all siblings share even when another
+  axis differs between them (`wide=:band` with per-subject times), and an axis
+  shared by a record's fields when those are different kinds of reduction (a
+  mean beside named quantiles, observations beside a mean).
+- A record holding a wrapped scalar beside a plain one melts in either order.
+- Reading a column of a record whose fields have different types no longer
+  allocates per element.
+
 ## 0.2.9
 
 - `TreeActualArray` rejects record fields whose live coordinates disagree,

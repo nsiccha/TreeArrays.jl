@@ -10,14 +10,10 @@
 #
 # Nothing materializes at construction -- the Tables.jl interface below hands
 # back the same lazy view columns as the underlying melt (`tables.jl`),
-# oriented per `wide`. The Tables.jl entry points live HERE, on the view, not
-# on a bare `TreeData` (which stays ND / non-tabular).
+# oriented per `wide`.
 #
-# TRANSITION NOTE: the `TreeData` Tables methods in `tables.jl` are kept for
-# now for compatibility with existing consumers;
-# removing them (so a bare `TreeData` is no longer a Tables source) is the
-# final migration step, once the wide-axis pivot lands and consumers move to
-# `TreeTable`.
+# A bare `TreeData` is a Tables source too (`tables.jl`), with every axis long;
+# `TreeTable` is needed only to widen one.
 
 # `W` (a Tuple of Symbols -- the wide dim names) is baked into the type so the
 # melt stays type-stable.
@@ -28,7 +24,8 @@ Present a tree through Tables.jl with selected axes pivoted into columns.
 Record fields are already wide; other varying axes contribute long coordinate
 columns and a value column. `wide` accepts a dimension name or a tuple of names.
 Nested column names are joined with underscores; collisions raise errors.
-A ragged axis cannot be pivoted wide.
+A ragged axis cannot be pivoted wide, and neither can one along which another
+coordinate changes: subjects with their own time labels share no wide row.
 
 Array-valued record fields must carry their own dimensions as `TreeData` leaves;
 container dimensions alone do not define the fields' table row axes. Container
@@ -193,11 +190,10 @@ function _pivotcolumns(tt::TreeTable)
     long = _buildcolumns(_source(tt))
     wcols = map(nm -> long[nm], w)   # `_validatewide` already proved each name is in the melt
     for (nm, c) in zip(w, wcols)
-        # A `WalkAxisColumn` IS a real axis, but a RAGGED one: its levels differ from
-        # sibling to sibling, so there is no single level set to spread into columns
-        # and no single column length to spread them to. Long mode melts it fine
-        # (that is the whole point of long); a pivot inherently cannot.
-        c isa WalkAxisColumn && error("TreeArrays Tables adapter: wide=$(nm) cannot pivot this ragged tree -- ragged trees are not a supported Tables shape under `wide=` (a pivot needs ONE level set and ONE column length, and this tree's siblings diverge at or above :$(nm) -- either its levels differ per sibling, or the siblings differ in shape elsewhere). Melt each sibling on its own (one `TreeTable` per sibling -- a rectangular sibling pivots), or drop `wide=` for the LONG melt, which handles ragged trees.")
+        # A `WalkAxisColumn` IS a real axis, but its levels differ from sibling to
+        # sibling, so there is no single level set to spread into columns. Long mode
+        # melts it fine (that is the whole point of long); a pivot inherently cannot.
+        c isa WalkAxisColumn && error("TreeArrays Tables adapter: wide=$(nm) cannot pivot this ragged tree -- ragged trees are not a supported Tables shape under `wide=` (a pivot needs ONE level set, and the levels of :$(nm) differ between this tree's siblings). Melt each sibling on its own (one `TreeTable` per sibling -- a rectangular sibling pivots), or drop `wide=` for the LONG melt, which handles ragged trees.")
         c isa AxisColumn || error("TreeTable: wide=$(nm) is a fixed/ghost dim, not a real axis -- it has no levels to spread into columns")
     end
 
@@ -241,11 +237,16 @@ function _pivotcolumns(tt::TreeTable)
                 push!(cols, _widecolumn(c, rowdims, red, plan, Tuple(ls), len))
             end
         else
-            # an id column (axis coord / fixed value) reads only its OWN slot, which is
-            # never a widened one, so the levels it is pinned at cannot change what it
-            # returns -- pin level 1 everywhere.
+            # An id column labels the whole wide row, so it must read the same at every
+            # level the row gathers. A shared column reads only its OWN slot, never a
+            # widened one; a per-sibling one can change with a widened slot that picks
+            # its node, and then no single label is true of the row.
+            pinned(ls) = _widecolumn(c, rowdims, red, plan, ls, len)
+            id = pinned(map(_ -> 1, poss))
+            minimum(poss) <= _walkslots(c) && !all(ls -> isequal(id, pinned(Tuple(ls))), combos) &&
+                error("TreeTable: wide=$(w) cannot pivot this tree -- `:$nm` changes along the widened dim(s), so one wide row would gather values recorded at different `:$nm`. Drop `wide=` for the LONG melt, which keeps each value's own `:$nm`, or make one `TreeTable` per level.")
             push!(names, nm)
-            push!(cols, _widecolumn(c, rowdims, red, plan, map(_ -> 1, poss), len))
+            push!(cols, id)
         end
     end
     # Per-dim levels are unique by now, so a duplicate here means one of two other things:
