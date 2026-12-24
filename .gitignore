@@ -1,5 +1,4 @@
 Manifest.toml
-!web/app/Manifest.toml
 !docs/Manifest.toml
 .vscode/
 *.cov
