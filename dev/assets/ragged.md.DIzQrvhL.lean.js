@@ -1,1 +1,0 @@
-import{ht as e,kt as t,mt as n,n as r}from"./chunks/framework.CWILpLZB.js";var i=JSON.parse(`{"title":"Ragged data","description":"","frontmatter":{},"headers":[],"relativePath":"ragged.md","filePath":"ragged.md","lastUpdated":0}`),a=r({name:`ragged.md`},[[`render`,function(r,i,a,o,s,c){return t(),n(`div`,null,[...i[0]||=[e("",30)]])}]]);export{i as __pageData,a as default};
