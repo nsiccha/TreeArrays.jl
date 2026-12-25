@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "7db91081138d615c9e8214a5366f4ec81ef70b3a"
+project_hash = "cf070698d5d4ed18556b02156938bb34bd576a33"
 
 [[deps.ANSIColoredPrinters]]
 git-tree-sha1 = "574baf8110975760d391c710b6341da1afa48d8c"
@@ -72,12 +72,12 @@ version = "0.1.46"
     Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
 
 [[deps.AlgebraOfVega]]
-deps = ["Base64", "Colors", "Dates", "Dictionaries", "Downloads", "DynamicObjects", "HTMX", "HTMXObjects", "JSON", "SHA", "Statistics", "Tables", "Treebars"]
-git-tree-sha1 = "838c95ad0633ca366e15398df5cfd601167b1b92"
-repo-rev = "3286cae6bbbfb3bb975e87a791310edb47f07c2f"
-repo-url = "https://github.com/nsiccha/AlgebraOfVega.jl"
+deps = ["Base64", "Colors", "Dates", "Dictionaries", "Downloads", "DynamicObjects", "GLM", "HTMX", "HTMXObjects", "JSON", "Loess", "OrderedCollections", "SHA", "Statistics", "StatsBase", "Tables", "Treebars"]
+git-tree-sha1 = "835a25fab6c46f6cb3ac0ef512592ba7bff815ff"
+repo-rev = "07ece98abb24e401ac9950fd1dd8517a640ca0f3"
+repo-url = "https://github.com/nsiccha/AlgebraOfVega.jl.git"
 uuid = "a2420894-485a-4f42-a4fc-c4323ec6fb2b"
-version = "0.2.99"
+version = "0.2.211"
 
     [deps.AlgebraOfVega.extensions]
     AlgebraOfVegaHTMXObjectsExt = "HTMXObjects"
@@ -172,6 +172,13 @@ weakdeps = ["Markdown", "MarkdownAST"]
     [deps.CommonMark.extensions]
     CommonMarkMarkdownASTExt = "MarkdownAST"
     CommonMarkMarkdownExt = "Markdown"
+
+[[deps.CommonSolve]]
+deps = ["PrecompileTools"]
+git-tree-sha1 = "6c389fa857f6ca5a95474b52a52023fd77f24cb7"
+registries = "General"
+uuid = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"
+version = "0.2.14"
 
 [[deps.CompilerSupportLibraries_jll]]
 deps = ["Artifacts", "Libdl"]
@@ -288,10 +295,44 @@ version = "0.30.3"
     StaticArraysCore = "1e83bf80-4336-4d27-bf5d-d5a4f845583c"
     StatsBase = "2913bbd2-ae8a-5f71-8c99-4fb6c76f3a91"
 
+[[deps.Distances]]
+deps = ["LinearAlgebra", "Statistics", "StatsAPI"]
+git-tree-sha1 = "c7e3a542b999843086e2f29dac96a618c105be1d"
+registries = "General"
+uuid = "b4f34e82-e78d-54a5-968a-f98e89d6e8f7"
+version = "0.10.12"
+
+    [deps.Distances.extensions]
+    DistancesChainRulesCoreExt = "ChainRulesCore"
+    DistancesSparseArraysExt = "SparseArrays"
+
+    [deps.Distances.weakdeps]
+    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+    SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+
 [[deps.Distributed]]
 deps = ["Random", "Serialization", "Sockets"]
 uuid = "8ba89e20-285c-5b6f-9357-94700520ee1b"
 version = "1.11.0"
+
+[[deps.Distributions]]
+deps = ["AliasTables", "FillArrays", "LinearAlgebra", "PDMats", "Printf", "QuadGK", "Random", "Roots", "SpecialFunctions", "Statistics", "StatsAPI", "StatsBase", "StatsFuns"]
+git-tree-sha1 = "ab2651d60613fd4d0f0a2fdf8ce25a6c832762be"
+registries = "General"
+uuid = "31c24e10-a181-5473-b8eb-7969acd0382f"
+version = "0.25.136"
+
+    [deps.Distributions.extensions]
+    DistributionsChainRulesCoreExt = "ChainRulesCore"
+    DistributionsDensityInterfaceExt = "DensityInterface"
+    DistributionsSparseConnectivityTracerExt = "SparseConnectivityTracer"
+    DistributionsTestExt = "Test"
+
+    [deps.Distributions.weakdeps]
+    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+    DensityInterface = "b429d917-457f-4dbc-8f4c-0cc954292b1d"
+    SparseConnectivityTracer = "9f842d2f-2579-4b1d-911e-f412cf18a3f5"
+    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [[deps.DocInventories]]
 deps = ["CodecZlib", "Downloads", "TOML"]
@@ -305,6 +346,18 @@ git-tree-sha1 = "38ef52f18cbdfa783ec6c25acc23fb1e8525ec16"
 registries = "General"
 uuid = "ffbed154-4ef7-542d-bbb7-c09d3a79fcae"
 version = "0.10.2"
+
+[[deps.DocsFits]]
+deps = ["Dates", "Downloads", "DynamicObjects", "Markdown", "PrecompileTools", "SHA", "Serialization", "Tables", "Tar"]
+git-tree-sha1 = "99f39d83a43ac8346e85b1840e965214a4bd7d04"
+repo-rev = "764cc2b6f0de4674fa518ec750e400be3248d474"
+repo-url = "https://github.com/nsiccha/DocsFits.jl"
+uuid = "66c51dce-5c3a-463d-ac68-e5e6d4c53273"
+version = "0.1.12"
+weakdeps = ["AlgebraOfVega"]
+
+    [deps.DocsFits.extensions]
+    DocsFitsAlgebraOfVegaExt = "AlgebraOfVega"
 
 [[deps.Documenter]]
 deps = ["ANSIColoredPrinters", "AbstractTrees", "Base64", "CodecZlib", "Dates", "DocStringExtensions", "Downloads", "Git", "IOCapture", "InteractiveUtils", "JSON", "Logging", "Markdown", "MarkdownAST", "Pkg", "PrecompileTools", "REPL", "RegistryInstances", "SHA", "SimpleImageMetadata", "TOML", "Test", "Unicode"]
@@ -333,12 +386,12 @@ uuid = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
 version = "1.7.0"
 
 [[deps.DynamicObjects]]
-deps = ["Malt", "Mmap", "OrderedCollections", "PrecompileTools", "SHA", "ScopedValues", "Serialization", "Treebars"]
-git-tree-sha1 = "0ae3028b87847761ca253579de21b68aeaf1e65d"
-repo-rev = "5c4b647783416c4f736c893c6d5ff9de4c270adf"
-repo-url = "https://github.com/nsiccha/DynamicObjects.jl"
+deps = ["FileWatching", "Malt", "MappedArrays", "Mmap", "OrderedCollections", "PrecompileTools", "SHA", "ScopedValues", "Serialization", "Treebars"]
+git-tree-sha1 = "53bacddd045fcbd5780f96f628c83eff51ef8c95"
+repo-rev = "68fd0417250ac452d1548a5d7a61235821ddfe24"
+repo-url = "https://github.com/nsiccha/DynamicObjects.jl.git"
 uuid = "23d02862-63fe-4c6e-8fdb-1d52cbbd39d5"
-version = "0.5.55"
+version = "0.5.85"
 
     [deps.DynamicObjects.extensions]
     DataFramesArrowExt = ["Arrow", "DataFrames"]
@@ -369,6 +422,25 @@ version = "0.1.6"
 [[deps.FileWatching]]
 uuid = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
 version = "1.11.0"
+
+[[deps.FillArrays]]
+deps = ["LinearAlgebra"]
+git-tree-sha1 = "889174c6aef868dc0e5f083dd6d94b4d3b786d7f"
+registries = "General"
+uuid = "1a297f60-69ca-5386-bcde-b61e274b549b"
+version = "1.19.0"
+
+    [deps.FillArrays.extensions]
+    FillArraysPDMatsExt = "PDMats"
+    FillArraysSparseArraysExt = "SparseArrays"
+    FillArraysStaticArraysExt = "StaticArrays"
+    FillArraysStatisticsExt = "Statistics"
+
+    [deps.FillArrays.weakdeps]
+    PDMats = "90014a1f-27ba-587c-ab20-58faa44d9150"
+    SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+    StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+    Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 
 [[deps.FixedPointNumbers]]
 deps = ["Random"]
@@ -426,6 +498,13 @@ version = "0.7.4"
     RecipesBase = "3cdcf5f2-1ef4-517c-9805-6587b60abb01"
     StanSample = "c1514b29-d3a0-5178-b312-660c88baa699"
     StatsPlots = "f3b207a7-027a-5e70-b257-86293d7955fd"
+
+[[deps.GLM]]
+deps = ["Distributions", "LinearAlgebra", "LogExpFunctions", "Printf", "Reexport", "SparseArrays", "SpecialFunctions", "Statistics", "StatsAPI", "StatsBase", "StatsModels"]
+git-tree-sha1 = "c963639ae5b9aab54f543bdc7504f42f59880bec"
+registries = "General"
+uuid = "38e38edf-8417-5370-95a0-9cbb8c7f171a"
+version = "1.9.5"
 
 [[deps.Gamma]]
 deps = ["LogExpFunctions"]
@@ -665,6 +744,14 @@ deps = ["Libdl", "OpenBLAS_jll", "libblastrampoline_jll"]
 uuid = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 version = "1.13.0"
 
+[[deps.Loess]]
+deps = ["Distances", "LinearAlgebra", "Statistics", "StatsAPI", "StatsFuns"]
+git-tree-sha1 = "a4a6ce25522cb18ab226d7e71eca891c5121c935"
+repo-rev = "53796adfcc467d532f2b7df8e90dbf3a1ac353c5"
+repo-url = "https://github.com/nsiccha/Loess.jl.git"
+uuid = "4345ca2d-374a-55d4-8d30-97f9976e7612"
+version = "0.6.6"
+
 [[deps.LogDensityProblems]]
 deps = ["ArgCheck", "DocStringExtensions", "Random"]
 git-tree-sha1 = "8b2ee9846aefcbede7736fcf30af25d0b2b69f47"
@@ -737,10 +824,17 @@ version = "0.5.17"
 
 [[deps.Malt]]
 deps = ["Distributed", "Logging", "RelocatableFolders", "Serialization", "Sockets"]
-git-tree-sha1 = "3b0e05e491f2b32da90009fc6669ab8281d64533"
-registries = "General"
+git-tree-sha1 = "7ec84d85a91b2adb63381898bc543b64deb66fa0"
+repo-rev = "ca7ef5b85aba45fd4bae96fefb79195159dff9a3"
+repo-url = "https://github.com/nsiccha/Malt.jl.git"
 uuid = "36869731-bdee-424d-aa32-cab38c994e3b"
 version = "1.5.0"
+
+[[deps.MappedArrays]]
+git-tree-sha1 = "0ee4497a4e80dbd29c058fcee6493f5219556f40"
+registries = "General"
+uuid = "dbb5928d-eab1-5f90-85c2-b9b0edb7c900"
+version = "0.4.3"
 
 [[deps.Markdown]]
 deps = ["Base64", "JuliaSyntaxHighlighting", "StyledStrings"]
@@ -838,6 +932,17 @@ deps = ["Artifacts", "Libdl"]
 uuid = "efcefdf7-47ab-520b-bdef-62a2eaa19f15"
 version = "10.47.0+0"
 
+[[deps.PDMats]]
+deps = ["LinearAlgebra", "SparseArrays", "SuiteSparse"]
+git-tree-sha1 = "123266c25174ef6c8d4718920abc206452cf8de6"
+registries = "General"
+uuid = "90014a1f-27ba-587c-ab20-58faa44d9150"
+version = "0.11.41"
+weakdeps = ["StatsBase"]
+
+    [deps.PDMats.extensions]
+    StatsBaseExt = "StatsBase"
+
 [[deps.Parsers]]
 deps = ["Dates", "PrecompileTools"]
 git-tree-sha1 = "e5ae52d1f4f19a9591d615cb0f1ef8d415b40933"
@@ -856,8 +961,9 @@ weakdeps = ["REPL"]
 
 [[deps.PrecompileTools]]
 deps = ["Preferences"]
-git-tree-sha1 = "1e697ad6f68af89cd3651bbe9b4a7b5d800adf5a"
-registries = "General"
+git-tree-sha1 = "a1b40ef24cff779b185484e148326c914c015729"
+repo-rev = "e1198b45970f68eb507df5088696ce49684c7eff"
+repo-url = "https://github.com/nsiccha/PrecompileTools.jl.git"
 uuid = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 version = "1.4.0"
 
@@ -900,6 +1006,19 @@ git-tree-sha1 = "4fbbafbc6251b883f4d2705356f3641f3652a7fe"
 registries = "General"
 uuid = "43287f4e-b6f4-7ad1-bb20-aadabca52c3d"
 version = "1.4.0"
+
+[[deps.QuadGK]]
+deps = ["DataStructures", "LinearAlgebra"]
+git-tree-sha1 = "5e8e8b0ab68215d7a2b14b9921a946fee794749e"
+registries = "General"
+uuid = "1fd47b50-473d-5c70-9696-f719f8f3bcdc"
+version = "2.11.3"
+
+    [deps.QuadGK.extensions]
+    QuadGKEnzymeExt = "Enzyme"
+
+    [deps.QuadGK.weakdeps]
+    Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 
 [[deps.REPL]]
 deps = ["Base64", "Dates", "FileWatching", "InteractiveUtils", "JuliaSyntaxHighlighting", "Markdown", "Sockets", "StyledStrings", "Unicode"]
@@ -952,6 +1071,29 @@ registries = "General"
 uuid = "f50d1b31-88e8-58de-be2c-1cc44531875f"
 version = "0.5.2+0"
 
+[[deps.Roots]]
+deps = ["Accessors", "CommonSolve", "Printf"]
+git-tree-sha1 = "81bca0c354cad72c2f6ddf6c57ef7f968ee2e80f"
+registries = "General"
+uuid = "f2b01f46-fcfa-551c-844a-d8ac1e96c665"
+version = "3.0.18"
+
+    [deps.Roots.extensions]
+    RootsChainRulesCoreExt = "ChainRulesCore"
+    RootsForwardDiffExt = "ForwardDiff"
+    RootsIntervalRootFindingExt = "IntervalRootFinding"
+    RootsSymPyExt = "SymPy"
+    RootsSymPyPythonCallExt = "SymPyPythonCall"
+    RootsUnitfulExt = "Unitful"
+
+    [deps.Roots.weakdeps]
+    ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+    ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
+    IntervalRootFinding = "d2bf35a9-74e0-55ec-b149-d360ff49b807"
+    SymPy = "24249f21-da20-56a4-8eb1-6a02cf4ae2e6"
+    SymPyPythonCall = "bc8888f7-b21e-4b7c-a06a-5d9c9496438c"
+    Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+
 [[deps.SHA]]
 uuid = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 version = "1.0.0"
@@ -980,6 +1122,12 @@ version = "1.3.0"
 [[deps.Serialization]]
 uuid = "9e88b42a-f829-5b0c-bbe9-9e923198166b"
 version = "1.11.0"
+
+[[deps.ShiftedArrays]]
+git-tree-sha1 = "503688b59397b3307443af35cd953a13e8005c16"
+registries = "General"
+uuid = "1277b4bf-5013-50f5-be3d-901d8477a67a"
+version = "2.0.0"
 
 [[deps.SimpleImageMetadata]]
 git-tree-sha1 = "ec017517738d90aa43f682cbab22fe74cb156608"
@@ -1063,6 +1211,13 @@ version = "2.3.1"
     ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
     InverseFunctions = "3587e190-3f89-42d0-90ee-14403ec27112"
 
+[[deps.StatsModels]]
+deps = ["DataAPI", "DataStructures", "LinearAlgebra", "Printf", "REPL", "ShiftedArrays", "SparseArrays", "StatsAPI", "StatsBase", "StatsFuns", "Tables"]
+git-tree-sha1 = "0db41c4e0d9f3fa195395a6401a8290752c9cd3d"
+registries = "General"
+uuid = "3eaba693-59b7-5ba5-a881-562e759f1c8d"
+version = "0.7.10"
+
 [[deps.StructUtils]]
 deps = ["Dates", "UUIDs"]
 git-tree-sha1 = "d9cfc07e1d1a8985aa9d03870d642b5d7ab2cf33"
@@ -1089,6 +1244,10 @@ version = "2.12.1"
 [[deps.StyledStrings]]
 uuid = "f489334b-da3d-4c2e-b8f0-e476e12c162b"
 version = "1.11.0"
+
+[[deps.SuiteSparse]]
+deps = ["Libdl", "LinearAlgebra", "Serialization", "SparseArrays"]
+uuid = "4607b0f0-06f3-5cda-b6b1-a6196a1729e9"
 
 [[deps.SuiteSparse_jll]]
 deps = ["Artifacts", "CompilerSupportLibraries_jll", "Libdl", "libblastrampoline_jll"]
@@ -1141,7 +1300,7 @@ version = "0.11.3"
 deps = ["Serialization", "Statistics", "Tables"]
 path = ".."
 uuid = "5daaa025-ac78-4e9a-8805-78946e672e43"
-version = "0.2.6"
+version = "0.2.12"
 weakdeps = ["DimensionalData", "DynamicObjects", "FlexiChains", "NaNStatistics"]
 
     [deps.TreeArrays.extensions]
@@ -1152,11 +1311,11 @@ weakdeps = ["DimensionalData", "DynamicObjects", "FlexiChains", "NaNStatistics"]
 
 [[deps.Treebars]]
 deps = ["Dates", "JSON", "OrderedCollections", "PrecompileTools"]
-git-tree-sha1 = "88d947712802a7d82c315ea1335422f77f89ec6b"
-repo-rev = "31cc2e903595c458066ecce6982b3d865f681039"
-repo-url = "https://github.com/nsiccha/Treebars.jl"
+git-tree-sha1 = "4aadf1fec4adfded43d28a424aff0f6d12d79693"
+repo-rev = "1c5de062c7fbbe54ac507232f84341b674a79bc9"
+repo-url = "https://github.com/nsiccha/Treebars.jl.git"
 uuid = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
-version = "0.1.7"
+version = "0.1.21"
 
     [deps.Treebars.extensions]
     HTMXObjectsExt = ["HTMXObjects", "HTTP"]

@@ -44,18 +44,17 @@ Use the long table interface for iteration over observations. Record fields beco
 The line shows the pointwise median; the shaded band spans the probabilities defined above. Both subjects use the same concentration and time scales. Subject B's larger simulated elimination rate produces a steeper decline; the plot makes that difference visible without interpreting it as a treatment effect.
 
 ```@example trajectories
-using AlgebraOfVega: data, mapping, lineribbon, config, vdraw, scales, vega_head
-plot = data(rows) *
+using AlgebraOfVega: data, mapping, lineribbon, config, scales
+figure = data(rows) *
     mapping(:time => "Time (h)", :median => "Concentration (mg/L)";
             color=:subject => "Subject") *
     lineribbon(bands=[:lower => :upper]) *
-    config(width=520, height=300, theme=:host,
-           config=(; axis=(; labelFontSize=13, titleFontSize=14)))
-figure = vdraw(plot, scales(Color=(; palette=["#2a78d6", "#eb6834"])))
-head = vega_head(source=:vendor, base="./assets/aov", runtime=:linked)
-figure_html = join(sprint(show, MIME"text/html"(), node) for node in [head; figure]) # hide
-write(joinpath(pkgdir(TreeArrays), "docs", "build", "trajectory-figure.html"), figure_html) # hide
-HTML("<div data-figure-src='assets/trajectory-figure.html'></div><script></script>") # hide
+    config(width=440, height=300,
+           config=(; axis=(; labelFontSize=13, titleFontSize=14)),
+           scales=scales(Color=(; palette=["#2a78d6", "#eb6834"])))
+using DocsFits: fit_figure # hide
+fit_figure(figure; # hide
+    caption="Simulated concentration by subject: pointwise median and 5–95 % interval.") # hide
 ```
 
 The ribbon joins neighboring observation times for display. It does not add observations to either input grid. Compare subjects at shared times when the comparison needs observed coordinates; an interpolation rule would be an additional modeling choice. The colors identify subjects throughout the figure, and the axes state their physical units.

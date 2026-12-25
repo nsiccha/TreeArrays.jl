@@ -4,6 +4,7 @@ import { mathjaxPlugin } from './mathjax-plugin.ts'
 import { juliaReplTransformer } from './julia-repl-transformer.ts'
 import path from 'path'
 import footnote from 'markdown-it-footnote'
+import vegaHead from './vega-head.mts' // written by docs/make.jl
 
 const mathjax = mathjaxPlugin()
 await mathjax.init
@@ -38,6 +39,7 @@ export default defineConfig({
   head: [
     ['link', { rel: 'icon', href: 'REPLACE_ME_DOCUMENTER_VITEPRESS_FAVICON' }],
     ...versionsHead,
+    ...vegaHead(baseTemp.base),
     ['script', {src: `${baseTemp.base}siteinfo.js`}],
     // REPLACE_ME_DOCUMENTER_VITEPRESS_NOINDEX
   ],

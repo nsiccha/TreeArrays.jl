@@ -1,9 +1,17 @@
 using Documenter, DocumenterVitepress
 
 using TreeArrays
-using AlgebraOfVega: vega_vendor_dir
+using AlgebraOfVega: write_vitepress_head
+using DocsFits: vitepress_theme_install
 
-run(`python3 $(joinpath(@__DIR__, "lint.py"))`)
+include("lint.jl")  # also defines `pages`
+
+# Figures: DocsFits' script draws them, and AlgebraOfVega supplies what it loads.
+# Both write into `src`, where Git ignores them. The site serves every script itself.
+let site = joinpath(@__DIR__, "src", ".vitepress")
+    vitepress_theme_install(joinpath(site, "theme"))
+    write_vitepress_head(joinpath(site, "vega-head.mts"), joinpath(@__DIR__, "src", "public"); source=:vendor)
+end
 
 makedocs(;
     modules  = [TreeArrays],
@@ -16,28 +24,11 @@ makedocs(;
         devbranch = "main",
         build_vitepress = false,
     ),
-    pages = [
-        "Start" => ["TreeArrays" => "index.md"],
-        "Guides" => [
-            "Named axes and records" => "getting-started.md",
-            "Reductions" => "reductions.md",
-            "Ragged data" => "ragged.md",
-            "Streaming and caches" => "streaming.md",
-            "Interoperability" => "tables.md",
-        ],
-        "Examples" => ["Concentration trajectories" => "trajectories.md"],
-        "Reference" => ["API" => "api.md"],
-    ],
+    pages,
     checkdocs = :exports,
     warnonly  = false,
 )
 
-# Serve AlgebraOfVega's supported linked runtime from build-only assets.
-assets = joinpath(@__DIR__, "build", ".documenter", "public", "assets", "aov")
-mkpath(dirname(assets))
-cp(vega_vendor_dir(), assets; force=true)
-cp(joinpath(@__DIR__, "build", ".documenter", "trajectory-figure.html"),
-   joinpath(dirname(assets), "trajectory-figure.html"); force=true)
 DocumenterVitepress.build_docs(joinpath(@__DIR__, "build"))
 
 # Root redirect: /TreeArrays.jl/ -> /TreeArrays.jl/dev/
