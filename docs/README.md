@@ -17,14 +17,23 @@ Runnable Julia blocks execute during `julia --project=docs docs/make.jl`.
 On a fresh checkout, use Julia 1.12 or newer, run `npm install` inside
 `docs/` (the VitePress build is explicit and does not install it), and run
 `julia --project=docs docs/instantiate.jl`. This installs the versions pinned
-in `docs/Manifest.toml`. DocumenterVitepress supplies the default Vue components,
-Markdown plugins and theme files at build time. Keep only TreeArrays-specific
-overrides in `docs/src/.vitepress/`.
-Python 3 is required for the local lint. Managed fleet builds use the canonical
+in `docs/Manifest.toml`. Managed fleet builds use the canonical
 `kb-docs-build` helper, which also supports the host's Julia 1.10 environment.
 The build fails on documentation errors and checks exported docstrings.
-`python3 docs/lint.py` checks the page list, prose, code fences, and example
-structure. Keep generated figures, build receipts and caches out of git.
+Generated files belong in `docs/build/` or the paths in `docs/.gitignore`,
+never in git.
+
+Three parts are shared with our other documentation sites:
+
+- The lint and the script that draws figures come from DocsFits, at the commit
+  that `Project.toml` pins. `julia docs/lint.jl` checks the navigation, prose,
+  code blocks, docstrings and example structure. It fetches the lint with Git
+  and needs no installed package.
+- AlgebraOfVega writes the figure scripts into `docs/src/public/aov/`, so the
+  site loads nothing from another server.
+- DocumenterVitepress supplies the default Vue components, Markdown plugins and
+  theme files at build time. Keep only TreeArrays-specific overrides in
+  `docs/src/.vitepress/`.
 
 The example uses synthetic draws, not a fitted model. Its Reproduce footer
 records the Julia/package versions and a source digest from the build. No fit

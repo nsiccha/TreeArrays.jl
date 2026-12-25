@@ -12,6 +12,7 @@ import {
 import VersionPicker from "@/VersionPicker.vue"
 import AuthorBadge from '@/AuthorBadge.vue'
 import Authors from '@/Authors.vue'
+import { setupVegaFigures } from './docsfits-figure' // copied by docs/make.jl
 // __DV_PLUGIN_COMPONENT_IMPORTS__
 
 import { enhanceAppWithTabs } from 'vitepress-plugin-tabs/client'
@@ -26,12 +27,6 @@ import './overrides.css' // You could setup your own, or else a default will be 
 // its callers). Used on interactive text/html output (WGLMakie/Bonito, Plotly) which the writer
 // wraps in <ClientOnly> + this directive.
 async function activateScripts(container: Element): Promise<void> {
-  const figure = container.querySelector<HTMLElement>('[data-figure-src]')
-  if (figure) {
-    const response = await fetch(figure.dataset.figureSrc!)
-    if (!response.ok) throw new Error(`Figure request failed: ${response.status}`)
-    figure.innerHTML = await response.text()
-  }
   for (const old of Array.from(container.querySelectorAll('script'))) {
     const fresh = document.createElement('script')
     for (const attr of Array.from(old.attributes)) fresh.setAttribute(attr.name, attr.value)
@@ -60,6 +55,7 @@ export const Theme: ThemeConfig = {
   },
   enhanceApp({ app, router, siteData }) {
     enhanceAppWithTabs(app);
+    setupVegaFigures(router);
     app.component('VersionPicker', VersionPicker);
     app.component('AuthorBadge', AuthorBadge)
     app.component('Authors', Authors)
