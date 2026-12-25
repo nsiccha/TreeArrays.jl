@@ -1,0 +1,1 @@
+import{ht as e,kt as t,mt as r,n}from"./chunks/framework.TkgMq3QQ.js";var i=JSON.parse(`{"title":"Ragged data","description":"","frontmatter":{},"headers":[],"relativePath":"ragged.md","filePath":"ragged.md","lastUpdated":0}`),a=n({name:`ragged.md`},[[`render`,function(n,i,a,o,s,c){return t(),r(`div`,null,[...i[0]||=[e("",30)]])}]]);export{i as __pageData,a as default};
